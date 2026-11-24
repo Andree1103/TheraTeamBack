@@ -180,7 +180,17 @@ public class TerapeutaService {
             if (req.getTelefono() != null) existing.setTelefono(req.getTelefono());
             if (req.getFotoUrl() != null) existing.setFotoUrl(req.getFotoUrl());
             if (req.getHorarioDescripcion() != null) existing.setHorarioDescripcion(req.getHorarioDescripcion());
-            if (req.getActivo() != null) existing.setActivo(req.getActivo());
+            // Activo va en pareja con el del usuario: una baja apaga los dos (ver darDeBaja) y
+            // volver a marcarlo activo aqui tiene que devolverle tambien el acceso, si no la
+            // persona queda reactivada en la agenda pero sin poder entrar al sistema.
+            if (req.getActivo() != null) {
+                existing.setActivo(req.getActivo());
+                Usuario u = existing.getUsuario();
+                if (u != null && !req.getActivo().equals(u.getActivo())) {
+                    u.setActivo(req.getActivo());
+                    usuarioRepository.save(u);
+                }
+            }
 
             if (req.getEspecialidadIds() != null) {
                 List<CatEspecialidad> especialidades = catEspecialidadRepository.findAllById(req.getEspecialidadIds());
@@ -191,10 +201,35 @@ public class TerapeutaService {
         });
     }
 
-    public boolean delete(Long id) {
-        if (!repository.existsById(id)) return false;
-        repository.deleteById(id);
-        return true;
+    /**
+     * Dar de baja a un terapeuta. NUNCA borra la fila.
+     *
+     * POR QUE NO SE BORRA: siete tablas apuntan a terapeutas. Cuatro lo bloquean —citas,
+     * tratamientos, saldo_movimientos y terapeuta_especialidades— asi que cualquier terapeuta
+     * que haya atendido una sola vez era imborrable y el DELETE reventaba con un 500 que en
+     * pantalla se veia como "Error al eliminar", sin decir por que. Las otras tres borran en
+     * cascada: terapeuta_horario, terapeuta_excepciones y —la grave— paciente_horario_fijo, o
+     * sea que un borrado exitoso se habria llevado en silencio los horarios fijos de sus
+     * pacientes. El historial clinico y de cobros tiene que seguir diciendo quien atendio.
+     *
+     * Baja el terapeuta y tambien su usuario: son dos banderas distintas y si solo se bajara
+     * la del terapeuta, la persona seguiria entrando al sistema (el login mira usuario.activo).
+     * Se deshace reactivandolo desde la edicion, que vuelve a subir las dos.
+     *
+     * Idempotente: dar de baja a quien ya esta de baja no cambia nada y devuelve true igual.
+     */
+    @Transactional
+    public boolean darDeBaja(Long id) {
+        return repository.findById(id).map(t -> {
+            t.setActivo(false);
+            repository.save(t);
+            Usuario u = t.getUsuario();
+            if (u != null && !Boolean.FALSE.equals(u.getActivo())) {
+                u.setActivo(false);
+                usuarioRepository.save(u);
+            }
+            return true;
+        }).orElse(false);
     }
 
     public TerapeutaDTO toDTO(Terapeuta t) {

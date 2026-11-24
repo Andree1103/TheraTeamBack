@@ -317,6 +317,7 @@ public class CitaService {
                     && (cita.getTerapeuta() == null || !req.getTerapeutaId().equals(cita.getTerapeuta().getId()))) {
                 Terapeuta nuevo = terapeutaRepository.findById(req.getTerapeutaId())
                         .orElseThrow(() -> new IllegalArgumentException("Terapeuta no encontrado: " + req.getTerapeutaId()));
+                exigirTerapeutaActivo(nuevo);
                 cambios.add("terapeuta: " + nombreTerapeuta(cita.getTerapeuta()) + " -> " + nombreTerapeuta(nuevo));
                 cita.setTerapeuta(nuevo);
             }
@@ -384,6 +385,22 @@ public class CitaService {
     private String nombreTerapeuta(Terapeuta t) {
         if (t == null || t.getUsuario() == null) return "-";
         return t.getUsuario().getNombre() + " " + t.getUsuario().getApellido();
+    }
+
+    /**
+     * Un terapeuta dado de baja no puede recibir citas nuevas.
+     *
+     * Se llama solo cuando el terapeuta se esta ELIGIENDO —cita nueva, o cambio a uno distinto
+     * del que ya tenia la cita—. Nunca al reprogramar o editar dejando al mismo: si lo
+     * bloqueara ahi, las citas que quedaron colgando de alguien que acaba de salir de la
+     * clinica no se podrian ni mover de hora, que es justo lo que hay que hacer con ellas.
+     */
+    private void exigirTerapeutaActivo(Terapeuta t) {
+        if (t != null && Boolean.FALSE.equals(t.getActivo())) {
+            throw new IllegalArgumentException(
+                    nombreTerapeuta(t) + " figura de baja — no se le pueden asignar citas nuevas. "
+                            + "Si volvió a la clínica, reactívalo desde Terapeutas.");
+        }
     }
 
     /** Deja la corrección en el historial de la cita — el estado no cambia, cambia el contenido. */
@@ -1030,6 +1047,13 @@ public class CitaService {
                         .orElseThrow(() -> new IllegalArgumentException("Terapeuta no encontrado: " + req.getTerapeutaId()))
                 : original.getTerapeuta();
 
+        // Mover de hora una cita del terapeuta que ya tenia siempre se puede, aunque este de
+        // baja; cambiarla a otro que esta de baja, no.
+        Long terapeutaAnteriorId = original.getTerapeuta() != null ? original.getTerapeuta().getId() : null;
+        if (terapeuta != null && !terapeuta.getId().equals(terapeutaAnteriorId)) {
+            exigirTerapeutaActivo(terapeuta);
+        }
+
         int duracion = req.getDuracionMinutos() != null ? req.getDuracionMinutos()
                 : (original.getDuracionMinutos() != null ? original.getDuracionMinutos() : 45);
         LocalDateTime inicio = req.getFechaInicio();
@@ -1236,6 +1260,7 @@ public class CitaService {
 
         Terapeuta terapeuta = terapeutaRepository.findById(req.getTerapeutaId())
                 .orElseThrow(() -> new IllegalArgumentException("Terapeuta no encontrado: " + req.getTerapeutaId()));
+        exigirTerapeutaActivo(terapeuta);
 
         TipoTerapia tipoTerapiaDirecta = null;
         if (req.getTipoTerapiaId() != null) {
@@ -1446,6 +1471,7 @@ public class CitaService {
             List<Terapeuta> matches = terapeutaRepository.findByNombreCompleto(req.getTerapeutaNombre());
             if (!matches.isEmpty()) {
                 terapeuta = matches.get(0);
+                exigirTerapeutaActivo(terapeuta);
             } else {
                 throw new IllegalArgumentException("Terapeuta no encontrado: '" + req.getTerapeutaNombre() + "'");
             }

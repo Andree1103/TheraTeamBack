@@ -29,6 +29,7 @@ public class TratamientoService {
     private final CitaRepository citaRepository;
     private final CatEstadoSesionRepository catEstadoSesionRepository;
     private final CuentaCreditoService cuentaCreditoService;
+    private final com.therateam.therateam.repository.TerapeutaRepository terapeutaRepository;
 
     @Transactional(readOnly = true)
     /**
@@ -109,6 +110,7 @@ public class TratamientoService {
         // Un paquete no puede NACER completado: no se ha dado ni una sesion.
         exigirQueCompletadoTengaSentido(t, 0);
         exigirAlMenosUnaSesion(t);
+        exigirTerapeutaActivo(t);
 
         // A credito: el cuarto camino. Un paquete vendido sin cobrar queda a cargo del titular de
         // la cuenta, y su deuda es la del paquete (montoTotal - totalCobrado), no la de cada
@@ -120,6 +122,30 @@ public class TratamientoService {
         }
 
         return repository.save(t);
+    }
+
+    /**
+     * Un paquete nuevo no se le puede colgar a un terapeuta dado de baja.
+     *
+     * Solo al crear. Editar un paquete que ya existe no pasa por aqui a proposito: los paquetes
+     * de alguien que acaba de salir de la clinica hay que poder seguir tocandolos —cerrarlos,
+     * cobrarlos, pasarlos a otro— y bloquearlos los dejaria congelados.
+     *
+     * Se relee el terapeuta de la base porque el que llega en el JSON trae solo el id: su
+     * bandera activo viene en null y preguntarsela al objeto del request no dice nada.
+     */
+    private void exigirTerapeutaActivo(Tratamiento t) {
+        if (t.getTerapeuta() == null || t.getTerapeuta().getId() == null) return;
+        terapeutaRepository.findById(t.getTerapeuta().getId()).ifPresent(real -> {
+            if (Boolean.FALSE.equals(real.getActivo())) {
+                String nombre = real.getUsuario() != null
+                        ? real.getUsuario().getNombre() + " " + real.getUsuario().getApellido()
+                        : "El terapeuta";
+                throw new IllegalArgumentException(
+                        nombre + " figura de baja — no se le pueden crear paquetes nuevos. "
+                                + "Si volvió a la clínica, reactívalo desde Terapeutas.");
+            }
+        });
     }
 
     /**

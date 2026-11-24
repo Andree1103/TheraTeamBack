@@ -67,10 +67,18 @@ public class TerapeutaController {
                 .orElse(ResponseEntity.notFound().build());
     }
 
+    /**
+     * DELETE /api/terapeutas/{id} — da de baja al terapeuta. No borra nada.
+     *
+     * Se mantiene el verbo DELETE para no romper al front ni a lo que ya este integrado, pero
+     * lo que hace es apagar la bandera activo del terapeuta y la de su usuario. El motivo esta
+     * en TerapeutaService#darDeBaja: el historial de citas, paquetes y cobros tiene que seguir
+     * diciendo quien atendio.
+     */
     @PreAuthorize("hasAuthority('MODULO_TERAPEUTAS_ELIMINAR')")
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> delete(@PathVariable Long id) {
-        return service.delete(id)
+    public ResponseEntity<Void> darDeBaja(@PathVariable Long id) {
+        return service.darDeBaja(id)
                 ? ResponseEntity.noContent().build()
                 : ResponseEntity.notFound().build();
     }
