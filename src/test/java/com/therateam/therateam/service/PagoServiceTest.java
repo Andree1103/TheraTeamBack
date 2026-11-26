@@ -27,6 +27,8 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -61,6 +63,14 @@ class PagoServiceTest {
      */
     @Mock private LibroService libro;
 
+    /**
+     * El reparto entre las sesiones del paquete vive en su propio bean desde que hubo que poder
+     * confirmarlo aunque el cobro se rechace. Va mockeado igual que el libro: estos tests miran
+     * cuanto decide aplicar el motor, no en que cita acaba posado cada sol.
+     */
+    @Mock private RepartoPaqueteService repartoPaquete;
+    @Mock private jakarta.persistence.EntityManager em;
+
     private PagoService service;
 
     @BeforeEach
@@ -68,7 +78,7 @@ class PagoServiceTest {
         service = new PagoService(repository, citaRepository, catEstadoPagoCitaRepository,
                 tratamientoRepository, libro, sesionRepository, pacienteRepository,
                 catMetodoPagoRepository, saldoMovimientoService, saldoMovimientoRepository,
-                ventaService, cierreCajaRepository, cajaService);
+                ventaService, cierreCajaRepository, cajaService, repartoPaquete, em);
         lenient().when(ventaService.preparar(any())).thenReturn(java.util.List.of());
         // Por defecto la caja del dia esta abierta; el test del bloqueo lo cambia a proposito.
         lenient().when(cierreCajaRepository.findByFechaAndTurno(any(), any())).thenReturn(Optional.empty());
@@ -246,32 +256,20 @@ class PagoServiceTest {
     }
 
     @Test
-    void save_adelantoDePaqueteSinCitaEspecifica_repartellenandoSesionesEnOrden() {
-        // Paquete de 5 sesiones a 57 c/u. Un adelanto de 100 debe dejar la sesión 1 PAGADA
-        // (57/57) y la sesión 2 PARCIAL (43/57) — el resto sigue SIN_PAGO.
+    void save_adelantoDePaqueteSinCitaEspecifica_mandaARepartirLoAplicado() {
+        // Paquete de 5 sesiones a 57. Un adelanto de 100 se aplica entero (la deuda es 285) y se
+        // manda a repartir entre las sesiones. Donde acaba posado cada sol lo prueba
+        // RepartoPaqueteServiceTest; aqui importa que se delegue, y con cuanto.
         Tratamiento t = tratamiento(new BigDecimal("57"), 5, BigDecimal.ZERO);
         when(tratamientoRepository.findById(1L)).thenReturn(Optional.of(t));
         stubPaciente(BigDecimal.ZERO);
 
-        Sesion s1 = sesionConCita(1, 101L, new BigDecimal("57"), BigDecimal.ZERO);
-        Sesion s2 = sesionConCita(2, 102L, new BigDecimal("57"), BigDecimal.ZERO);
-        Sesion s3 = sesionConCita(3, 103L, new BigDecimal("57"), BigDecimal.ZERO);
-        when(sesionRepository.findByTratamientoIdWithCita(1L)).thenReturn(List.of(s1, s2, s3));
-
-        CatEstadoPagoCita pagada = new CatEstadoPagoCita(); pagada.setKey("PAGADA");
-        CatEstadoPagoCita parcial = new CatEstadoPagoCita(); parcial.setKey("PARCIAL");
-        when(catEstadoPagoCitaRepository.findByKey("PAGADA")).thenReturn(Optional.of(pagada));
-        when(catEstadoPagoCitaRepository.findByKey("PARCIAL")).thenReturn(Optional.of(parcial));
-
         Pago pago = pagoParaTratamiento(1L, new BigDecimal("100"));
         service.save(pago);
 
-        assertThat(s1.getCitaActiva().getMontoPagado()).isEqualByComparingTo("57");
-        assertThat(s1.getCitaActiva().getEstadoPago().getKey()).isEqualTo("PAGADA");
-        assertThat(s2.getCitaActiva().getMontoPagado()).isEqualByComparingTo("43");
-        assertThat(s2.getCitaActiva().getEstadoPago().getKey()).isEqualTo("PARCIAL");
-        assertThat(s3.getCitaActiva().getMontoPagado()).isEqualByComparingTo("0");
-        assertThat(s3.getCitaActiva().getEstadoPago()).isNull();
+        assertThat(pago.getMontoAplicado()).isEqualByComparingTo("100");
+        verify(repartoPaquete).repartir(eq(1L), argThat(m -> m.compareTo(new BigDecimal("100")) == 0),
+                argThat(m -> m.compareTo(new BigDecimal("57")) == 0));
     }
 
     @Test

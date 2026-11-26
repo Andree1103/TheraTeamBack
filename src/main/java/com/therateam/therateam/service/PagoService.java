@@ -46,6 +46,13 @@ public class PagoService {
     private final VentaService ventaService;
     private final com.therateam.therateam.repository.CierreCajaRepository cierreCajaRepository;
     private final CajaService cajaService;
+    private final RepartoPaqueteService repartoPaquete;
+
+    // La reconciliacion del reparto corre en su propia transaccion, asi que sus cambios no
+    // llegan solos a las instancias que esta transaccion ya tenia cargadas: hace falta
+    // refrescarlas a mano o se decide el cobro con numeros viejos. Va por constructor y no por
+    // @PersistenceContext para que los tests puedan darle uno.
+    private final jakarta.persistence.EntityManager em;
 
     public List<PagoDTO> findAll() { return repository.findAllProjected(); }
 
@@ -215,6 +222,21 @@ public class PagoService {
             tratamiento = tratamientoRepository.findById(idPaquete)
                     .orElseThrow(() -> new IllegalArgumentException("Tratamiento no encontrado: " + idPaquete));
             p.setTratamiento(tratamiento);
+
+            // Que las cuentas del paquete digan la verdad ANTES de decidir cuanto se puede
+            // cobrar. Si al paquete se le agrego una sesion despues de haber cobrado, hay
+            // dinero suyo que no esta en ninguna cita; sin esto, la deuda del paquete sale
+            // cero, no se aplica nada y el cobro se convierte en saldo a favor en silencio.
+            // En transaccion aparte a proposito: si abajo resulta que no hay nada que cobrar,
+            // el cobro se rechaza con una excepcion, y la correccion tiene que sobrevivir a
+            // esa reversion. Ver RepartoPaqueteService.
+            repartoPaquete.reconciliarAparte(idPaquete);
+            // findById no basta: la instancia ya esta en el contexto de persistencia y devuelve
+            // la copia vieja. Hay que releerla de la base.
+            if (citaAsociada != null && em.contains(citaAsociada)) {
+                em.refresh(citaAsociada);
+            }
+
             precioReferencia = tratamiento.getPrecioPorSesion() != null ? tratamiento.getPrecioPorSesion() : BigDecimal.ZERO;
             int totalSesiones = tratamiento.getTotalSesiones() != null ? tratamiento.getTotalSesiones() : 0;
             BigDecimal montoTotal   = precioReferencia.multiply(BigDecimal.valueOf(totalSesiones));
@@ -256,6 +278,74 @@ public class PagoService {
         }
 
         BigDecimal montoAplicado = montoDisponible.min(deudaPendiente);
+
+        // Se eligio una sesion de un paquete, se trae dinero, y no se puede aplicar ni un sol:
+        // decirlo, en vez de mandarlo a saldo a favor sin avisar.
+        //
+        // Pasaba con los paquetes descuadrados y era de las cosas mas caras de este sistema: el
+        // mostrador veia la cita en PARCIAL, cobraba, el dinero desaparecia hacia el saldo, la
+        // cita seguia en PARCIAL, y volvian a intentarlo. A un paciente se le cobro dos veces
+        // una sesion que ya estaba pagada. Ahora la reconciliacion de arriba lo evita casi
+        // siempre; esto es la red por si queda algun caso que no cuadre.
+        //
+        // Da igual si la plata es efectivo o saldo a favor: lo que importa es que se puso algo
+        // sobre la mesa y no se aplico nada. A Liam le quedaron cuatro pagos de esos en un dia
+        // —dos con efectivo y dos con su saldo—, todos con monto_aplicado 0, inflando la caja y
+        // sin mover la cita. Si no habia nada sobre la mesa no se corta: no hay nada que
+        // proteger y otros flujos registran cobros de cero a proposito.
+        if (citaAsociada != null && tratamiento != null
+                && montoAplicado.compareTo(BigDecimal.ZERO) == 0
+                && montoDisponible.compareTo(BigDecimal.ZERO) > 0) {
+            BigDecimal precioCita = citaAsociada.getPrecio() != null
+                    && citaAsociada.getPrecio().compareTo(BigDecimal.ZERO) > 0
+                    ? citaAsociada.getPrecio() : precioReferencia;
+            BigDecimal pagadoCita = citaAsociada.getMontoPagado() != null
+                    ? citaAsociada.getMontoPagado() : BigDecimal.ZERO;
+            BigDecimal montoTotalPaq = tratamiento.getMontoTotal() != null
+                    ? tratamiento.getMontoTotal() : BigDecimal.ZERO;
+            BigDecimal cobradoPaq = tratamiento.getTotalCobrado() != null
+                    ? tratamiento.getTotalCobrado() : BigDecimal.ZERO;
+
+            // Dos motivos muy distintos para que no se pueda cobrar, y decirlos mal cuesta caro.
+            //
+            // Si las citas del paquete valen MAS que el paquete, el paciente si debe: el paquete
+            // tiene mas sesiones de las que su precio cubre (total_sesiones quedo corto, o se le
+            // metieron citas de mas). Decirle al mostrador "no hay nada que cobrar" seria
+            // regalarle la sesion. Al 26/11/2026 eran 14 paquetes en produccion.
+            //
+            // Si las citas valen lo mismo o menos, entonces si: el paquete ya esta pagado y esta
+            // sesion esta cubierta, solo que su dinero estaba mal repartido — y la reconciliacion
+            // de mas arriba acaba de ponerlo en su sitio.
+            BigDecimal valorDeLasCitas = BigDecimal.ZERO;
+            int cuantasCitas = 0;
+            for (Sesion ses : sesionRepository.findByTratamientoIdWithCita(tratamiento.getId())) {
+                Cita c = ses.getCitaActiva();
+                if (c == null) continue;
+                cuantasCitas++;
+                valorDeLasCitas = valorDeLasCitas.add(
+                        c.getPrecio() != null && c.getPrecio().compareTo(BigDecimal.ZERO) > 0
+                                ? c.getPrecio() : precioReferencia);
+            }
+
+            int declaradas = tratamiento.getTotalSesiones() != null ? tratamiento.getTotalSesiones() : 0;
+            if (valorDeLasCitas.compareTo(montoTotalPaq) > 0) {
+                throw new IllegalArgumentException(
+                        "El paquete tiene más sesiones de las que cubre su precio: está vendido como "
+                                + declaradas + (declaradas == 1 ? " sesión" : " sesiones")
+                                + " por S/ " + montoTotalPaq + ", pero tiene " + cuantasCitas
+                                + (cuantasCitas == 1 ? " cita" : " citas")
+                                + " que valen S/ " + valorDeLasCitas + ". Por eso esta sesión no tiene "
+                                + "de dónde cobrarse. Corrige el total de sesiones o el precio del paquete "
+                                + "y vuelve a intentarlo.");
+            }
+
+            throw new IllegalArgumentException(
+                    "Esta sesión ya está cubierta por el paquete: el paquete tiene cobrado todo lo "
+                            + "que vale (S/ " + cobradoPaq + " de S/ " + montoTotalPaq + "), y la cita "
+                            + "figura con S/ " + pagadoCita + " de S/ " + precioCita + ". No hay nada que "
+                            + "cobrar. Si el paciente quiere dejar dinero a cuenta, regístralo como "
+                            + "adelanto sin elegir la cita.");
+        }
         // Lo que sobra de lo ofrecido vuelve a favor, y con ello lo que ni siquiera se ofrecio:
         // el saldo reservado no participa del cobro, pero sigue siendo suyo.
         BigDecimal saldoGenerado = montoDisponible.subtract(montoAplicado).add(saldoReservado);
@@ -284,7 +374,7 @@ public class PagoService {
             } else if (montoAplicado.compareTo(BigDecimal.ZERO) > 0) {
                 // Pago suelto contra el paquete (ej. el adelanto inicial al crearlo): se reparte
                 // en orden de sesión, completando primero las que ya tenían algo pagado.
-                repartirEntreSesiones(tratamiento.getId(), montoAplicado, precioReferencia);
+                repartoPaquete.repartir(tratamiento.getId(), montoAplicado, precioReferencia);
             }
         } else if (citaConPrecioDeReferencia) {
             // Pago (adelanto o completo) de una cita suelta con precio propio: se acumula contra
@@ -356,31 +446,6 @@ public class PagoService {
                     estadoPagoPorMonto(montoPagadoNuevo, precio, cita)).orElse(null));
             citaRepository.save(cita);
         });
-    }
-
-    /** Reparte `monto` entre las sesiones del paquete en orden (por número), completando primero
-     *  las que ya tenían algo pagado y avanzando a las siguientes hasta que se acabe el dinero —
-     *  así un adelanto de S/100 con sesiones de S/57 deja la 1ra PAGADA y la 2da PARCIAL (43/57). */
-    private void repartirEntreSesiones(Long tratamientoId, BigDecimal monto, BigDecimal precio) {
-        if (precio.compareTo(BigDecimal.ZERO) <= 0) return;
-        BigDecimal restante = monto;
-        for (Sesion s : sesionRepository.findByTratamientoIdWithCita(tratamientoId)) {
-            if (restante.compareTo(BigDecimal.ZERO) <= 0) break;
-            Cita cita = s.getCitaActiva();
-            if (cita == null) continue;
-            BigDecimal precioCita = cita.getPrecio() != null && cita.getPrecio().compareTo(BigDecimal.ZERO) > 0
-                    ? cita.getPrecio() : precio;
-            BigDecimal montoPagadoActual = cita.getMontoPagado() != null ? cita.getMontoPagado() : BigDecimal.ZERO;
-            if (montoPagadoActual.compareTo(precioCita) >= 0) continue; // ya está completa
-            BigDecimal falta = precioCita.subtract(montoPagadoActual);
-            BigDecimal aAplicar = restante.min(falta);
-            BigDecimal montoPagadoNuevo = montoPagadoActual.add(aAplicar);
-            cita.setMontoPagado(montoPagadoNuevo);
-            cita.setEstadoPago(catEstadoPagoCitaRepository.findByKey(
-                    estadoPagoPorMonto(montoPagadoNuevo, precioCita, cita)).orElse(null));
-            citaRepository.save(cita);
-            restante = restante.subtract(aAplicar);
-        }
     }
 
     private String estadoPagoPorMonto(BigDecimal montoPagado, BigDecimal precio) {
@@ -623,7 +688,7 @@ public class PagoService {
                 tratamientoRepository.save(t);
 
                 // Al cobrar, el monto no se quedó en el total del paquete: se repartió entre las
-                // citas de sus sesiones (aplicarMontoACita / repartirEntreSesiones). Si al
+                // citas de sus sesiones (aplicarMontoACita / RepartoPaqueteService#repartir). Si al
                 // eliminar el pago solo se baja totalCobrado, las citas siguen diciendo PAGADA
                 // sin ningún pago que las respalde — que es justo lo que se veía en el perfil.
                 BigDecimal precioRef = t.getPrecioPorSesion() != null ? t.getPrecioPorSesion() : BigDecimal.ZERO;
@@ -658,7 +723,7 @@ public class PagoService {
         });
     }
 
-    /** Inverso de {@link #repartirEntreSesiones}: como el reparto llena las sesiones en orden,
+    /** Inverso de {@link RepartoPaqueteService#repartir}: como el reparto llena las sesiones en orden,
      *  al deshacerlo se descuenta desde la última hacia atrás, para que el paquete quede igual
      *  que antes del pago y no con las primeras sesiones a medio pagar. */
     private void quitarDeSesiones(Long tratamientoId, BigDecimal monto, BigDecimal precioReferencia) {

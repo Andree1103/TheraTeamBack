@@ -50,6 +50,7 @@ public class CitaService {
     private final com.therateam.therateam.repository.CitaHistorialRepository citaHistorialRepository;
     private final UsuarioRepository usuarioRepository;
     private final CuentaCreditoService cuentaCreditoService;
+    private final RepartoPaqueteService repartoPaquete;
 
     /**
      * Las claves que significan "esta cita ya no va".
@@ -1132,6 +1133,10 @@ public class CitaService {
             // SesionRepository#renumerarPorFechaDeCita.
             if (sesion.getTratamiento() != null) {
                 sesionRepository.renumerarPorFechaDeCita(sesion.getTratamiento().getId());
+                // La cita nueva de la reprogramacion ocupa el lugar de la vieja: si no se
+                // llevo el dinero consigo, esta sesion queda en cero con el paquete ya
+                // cobrado. Ver RepartoPaqueteService.
+                repartoPaquete.reconciliar(sesion.getTratamiento().getId());
             }
         }
 
@@ -1335,6 +1340,11 @@ public class CitaService {
             // La sesion nueva no tiene por que ser la ultima en el calendario: se puede estar
             // rellenando un hueco anterior. Ver SesionRepository#renumerarPorFechaDeCita.
             sesionRepository.renumerarPorFechaDeCita(tratamiento.getId());
+            // Y que el dinero ya cobrado del paquete llegue a esta sesion. Una sesion que nace
+            // despues de que el paquete ya cobro se queda en cero y nadie vuelve a repartir:
+            // la cita sale SIN_PAGO aunque el paciente no deba nada, y encima queda imposible
+            // de cobrar. Ver RepartoPaqueteService.
+            repartoPaquete.reconciliar(tratamiento.getId());
         }
 
         // Crear pago si se solicitó
@@ -1631,6 +1641,11 @@ public class CitaService {
             // Igual que en createRapida: la sesion recien ocupada puede caer antes que otras ya
             // agendadas. Ver SesionRepository#renumerarPorFechaDeCita.
             sesionRepository.renumerarPorFechaDeCita(tratamiento.getId());
+            // Y que el dinero ya cobrado del paquete llegue a esta sesion. Una sesion que nace
+            // despues de que el paquete ya cobro se queda en cero y nadie vuelve a repartir:
+            // la cita sale SIN_PAGO aunque el paciente no deba nada, y encima queda imposible
+            // de cobrar. Ver RepartoPaqueteService.
+            repartoPaquete.reconciliar(tratamiento.getId());
         }
 
         return toDTO(cita);
