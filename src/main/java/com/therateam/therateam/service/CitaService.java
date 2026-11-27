@@ -19,6 +19,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -336,6 +337,10 @@ public class CitaService {
             if (req.getPrecio() != null && req.getPrecio().compareTo(cita.getPrecio() != null ? cita.getPrecio() : BigDecimal.ZERO) != 0) {
                 cambios.add("precio: " + cita.getPrecio() + " -> " + req.getPrecio());
                 cita.setPrecio(req.getPrecio());
+                // Bajar el precio por debajo de lo ya cobrado deja dinero colgando en la cita:
+                // vuelve al saldo a favor del paciente. Antes que derivar el estado, para que lo
+                // derive sobre el importe ya corregido.
+                devolverExcedenteDePrecio(cita, req.getPrecio());
                 // El estado de pago se deriva del precio: si cambia el precio y no se recalcula,
                 // una cita cobrada entera puede quedar figurando como PAGADA debiendo plata.
                 aplicarEstadoPagoDerivado(cita, req.getPrecio());
@@ -545,6 +550,7 @@ public class CitaService {
                 boolean precioCambio = precioAnterior == null
                         || precioAnterior.compareTo(data.getPrecio()) != 0;
                 if (precioCambio && data.getPrecio().compareTo(BigDecimal.ZERO) > 0) {
+                    devolverExcedenteDePrecio(e, data.getPrecio());
                     aplicarEstadoPagoDerivado(e, data.getPrecio());
                 }
             }
@@ -1695,6 +1701,103 @@ public class CitaService {
             throw new IllegalArgumentException(
                     "El terapeuta no atiende en ese horario (fuera de su horario habitual o bloqueado por una excepción).");
         }
+    }
+
+    /**
+     * Lo que una cita tenga cobrado por encima de su precio vuelve al saldo a favor del paciente.
+     *
+     * Bajarle el precio a una cita ya cobrada dejaba el dinero atrapado: la cita seguia figurando
+     * con 30 cobrados aunque valiera 25, y esos 5 no estaban en el saldo del paciente ni en
+     * ninguna otra parte. No se podian usar en la siguiente cita ni devolver, y el unico sitio
+     * donde se veian era restando precio y pagado a mano.
+     *
+     * No es un caso raro, porque cobrar es lo que le PONE precio a muchas citas: la mayoria de
+     * tipos de terapia no tiene precio recomendado cargado y recepcion no puede fijarlo al crear,
+     * asi que el importe cobrado pasa a ser el precio de la cita. En cuanto alguien escribe
+     * despues el precio de verdad y es menor, aparece el excedente. En produccion le habia pasado
+     * a 8 citas por S/ 89 antes de esto.
+     *
+     * Si la cita es de un paquete, el excedente se le descuenta tambien al paquete: su
+     * total_cobrado respalda lo que muestran sus citas, y dejarlo arriba haria que la
+     * reconciliacion ({@link RepartoPaqueteService}) volviera a posar ese dinero sobre la cita en
+     * el siguiente cobro, deshaciendo la devolucion.
+     */
+    private void devolverExcedenteDePrecio(Cita cita, BigDecimal precioNuevo) {
+        if (cita == null || precioNuevo == null || precioNuevo.compareTo(BigDecimal.ZERO) <= 0) return;
+        BigDecimal pagado = cita.getMontoPagado() != null ? cita.getMontoPagado() : BigDecimal.ZERO;
+        final BigDecimal exceso = pagado.subtract(precioNuevo);
+        if (exceso.compareTo(BigDecimal.ZERO) <= 0) return;
+
+        cita.setMontoPagado(precioNuevo);
+
+        Tratamiento paquete = cita.getSesion() != null ? cita.getSesion().getTratamiento() : null;
+        final Long paqueteId = paquete != null ? paquete.getId() : null;
+        if (paqueteId != null) {
+            tratamientoRepository.findById(paqueteId).ifPresent(p -> {
+                BigDecimal cobrado = p.getTotalCobrado() != null ? p.getTotalCobrado() : BigDecimal.ZERO;
+                p.setTotalCobrado(cobrado.subtract(exceso).max(BigDecimal.ZERO));
+                tratamientoRepository.save(p);
+            });
+        }
+
+        // Los pagos de la cita dejan de atribuirle ese dinero y lo declaran saldo generado.
+        //
+        // No es cosmetico: CuadreService compara monto_pagado de la cita contra la suma de
+        // monto_aplicado de sus pagos y OFRECE CORREGIRLO escribiendo la suma en la cita. Si los
+        // pagos se quedaran diciendo 30, el primer "corregir" del reconciliador devolveria la
+        // cita a 30 — y el paciente se quedaria con los 5 a favor Y los 5 encima de la cita.
+        // Dinero inventado por arreglar dinero perdido.
+        //
+        // Del mas reciente hacia atras: el excedente lo dejo el ultimo cobro.
+        BigDecimal conRespaldo = BigDecimal.ZERO;
+        BigDecimal porDescontar = exceso;
+        Long pagoTocado = null;
+        List<Pago> pagosDeLaCita = new ArrayList<>(pagoRepository.findByCitaId(cita.getId()));
+        pagosDeLaCita.sort(java.util.Comparator.comparing(Pago::getId).reversed());
+        for (Pago pg : pagosDeLaCita) {
+            if (porDescontar.compareTo(BigDecimal.ZERO) <= 0) break;
+            if (Boolean.TRUE.equals(pg.getEsDevolucion()) || Boolean.TRUE.equals(pg.getEsAdicional())) continue;
+            BigDecimal aplicado = pg.getMontoAplicado() != null ? pg.getMontoAplicado() : BigDecimal.ZERO;
+            BigDecimal quita = aplicado.min(porDescontar);
+            if (quita.compareTo(BigDecimal.ZERO) <= 0) continue;
+
+            BigDecimal recibido = pg.getMontoRecibido() != null ? pg.getMontoRecibido() : BigDecimal.ZERO;
+            BigDecimal previo   = pg.getSaldoPrevio() != null ? pg.getSaldoPrevio() : BigDecimal.ZERO;
+            BigDecimal generado = pg.getSaldoGenerado() != null ? pg.getSaldoGenerado() : BigDecimal.ZERO;
+            // Lo que de verdad habia detras de lo que este pago aplico: el dinero que entro mas
+            // el credito que consumio. Lo que no tenga respaldo no puede volver como credito —
+            // seria reconocerle al paciente un dinero que nunca puso (ver LibroService).
+            BigDecimal respaldoDelPago = recibido.add(previo.subtract(generado).max(BigDecimal.ZERO));
+            conRespaldo = conRespaldo.add(quita.min(respaldoDelPago));
+
+            pg.setMontoAplicado(aplicado.subtract(quita));
+            pg.setSaldoGenerado(generado.add(quita));
+            pagoRepository.save(pg);
+            if (pagoTocado == null) pagoTocado = pg.getId();
+            porDescontar = porDescontar.subtract(quita);
+        }
+
+        String motivo = "Se le bajo el precio a " + describirCita(cita) + " — los S/ "
+                + exceso.setScale(2, RoundingMode.HALF_UP) + " cobrados de mas quedan a favor";
+        // Sin respaldo no se crea credito de la nada: el mismo criterio que al anular una cita
+        // que se "cobro" sin que entrara dinero.
+        if (conRespaldo.compareTo(BigDecimal.ZERO) > 0) {
+            sumarSaldoAFavor(cita.getPaciente(), conRespaldo, motivo, cita);
+        }
+        // Y el libro lo cuenta como lo cuenta todo: con un asiento nuevo que retira la deuda
+        // que ese dinero cubria y la pone como credito del paciente. Cuadra por construccion.
+        libro.anulacionAFavor(cita.getPaciente() != null ? cita.getPaciente().getId() : null,
+                pagoTocado, exceso, conRespaldo, cita.getId(), paqueteId, motivo);
+    }
+
+    /** Como se nombra una cita en el historial del saldo: el tipo de terapia y su fecha. */
+    private String describirCita(Cita cita) {
+        String tipo = cita.getTipoTerapia() != null && cita.getTipoTerapia().getNombre() != null
+                ? cita.getTipoTerapia().getNombre() : "la cita";
+        String cuando = cita.getFechaInicio() != null
+                ? cita.getFechaInicio().format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))
+                : "";
+        return tipo + (cuando.isEmpty() ? "" : " del " + cuando);
     }
 
     /**
