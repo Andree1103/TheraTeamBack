@@ -1362,22 +1362,94 @@ public class CitaService {
     }
 
     /**
-     * Crea el pago vinculado a la cita y actualiza su estado_pago. `tratamiento` puede ser
-     * null (cita normal, sin paquete) — en ese caso el pago solo marca esta cita puntual,
-     * sin tocar ningún tratamiento.
+     * Cobra la cita en el mismo momento de crearla (POST /api/citas/rapida con crearPago).
+     *
+     * `tratamiento` puede ser null: una cita suelta se cobra contra su propio precio y no toca
+     * ningun paquete.
+     *
+     * Lo que se cobra se topa en lo que se debe, y lo que sobre queda a favor del paciente.
+     * Antes no: el importe entraba entero en la cita y en el total cobrado del paquete sin
+     * compararlo con el precio, asi que cobrar S/ 30 por una cita de S/ 25 dejaba la cita
+     * valiendo 25 con 30 encima, y esos 5 no llegaban al saldo de nadie. Es el mismo dinero
+     * atrapado que {@link #devolverExcedenteDePrecio} vino a arreglar por el otro lado —ahi al
+     * bajarle el precio despues, aqui al cobrar de mas desde el principio—, y por eso se cierra
+     * igual: con el saldo a favor, su movimiento y su asiento.
+     *
+     * Tampoco llegaba al libro: este cobro creaba su fila de Pago y ningun asiento, asi que el
+     * reconciliador veia dinero cobrado sin contrapartida. Ahora pasa por libro.cobro como
+     * cualquier otro.
+     *
+     * No se usa el saldo que el paciente ya tuviera: se le cobra lo que se teclea, igual que
+     * antes. Gastarle el credito por su cuenta es lo que no debe pasar nunca sin que alguien lo
+     * pida (ver PagoService#save y `saldoAAplicar`).
      */
     private Cita crearPagoParaCita(Cita cita, Tratamiento tratamiento, Paciente paciente,
                                     CitaRapidaRequest req) {
+        // Sin pago inmediato no hay nada cobrado, asi que no se registra ningun cobro.
+        //
+        // Antes se grababa un Pago por el precio entero y la cita se dejaba en SIN_PAGO: la fila
+        // decia que habian entrado S/ 30 y la cita que no se habia pagado nada. Ese dinero
+        // fantasma entraba en los totales del dia por un lado y en ningun sitio por el otro. Un
+        // Pago es dinero que llego; "pendiente" no es un estado que pueda tener.
+        //
+        // Y el estado de pago se deja como lo dejo quien creo la cita: en un paquete que ya
+        // tiene cobrada esa sesion es PAGADA, y sobreescribirlo con SIN_PAGO la ponia a deber
+        // algo que ya estaba pagado.
+        if (!req.isPagadoInmediato()) return cita;
+
         BigDecimal monto = req.getPrecioCita() != null
                 ? req.getPrecioCita()
                 : (cita.getPrecio() != null ? cita.getPrecio()
                     : (tratamiento != null && tratamiento.getPrecioPorSesion() != null
                         ? tratamiento.getPrecioPorSesion() : BigDecimal.ZERO));
+        monto = monto != null ? monto.max(BigDecimal.ZERO) : BigDecimal.ZERO;
 
         CatMetodoPago metodo = null;
         if (req.getMetodoPagoId() != null) {
             metodo = catMetodoPagoRepository.findById(req.getMetodoPagoId()).orElse(null);
         }
+
+        // Cuanto se puede cobrar: lo que debe la cita y, si es de un paquete, lo que le quede por
+        // cobrar al paquete. Misma regla que PagoService#save — la deuda de una sesion nunca es
+        // mas que la del paquete entero.
+        BigDecimal precioReferencia = cita.getPrecio() != null
+                && cita.getPrecio().compareTo(BigDecimal.ZERO) > 0
+                ? cita.getPrecio()
+                : (tratamiento != null && tratamiento.getPrecioPorSesion() != null
+                    ? tratamiento.getPrecioPorSesion() : BigDecimal.ZERO);
+        BigDecimal yaPagado = cita.getMontoPagado() != null ? cita.getMontoPagado() : BigDecimal.ZERO;
+        BigDecimal deuda = precioReferencia.subtract(yaPagado).max(BigDecimal.ZERO);
+        if (tratamiento != null) {
+            BigDecimal porSesion = tratamiento.getPrecioPorSesion() != null
+                    ? tratamiento.getPrecioPorSesion() : BigDecimal.ZERO;
+            int sesiones = tratamiento.getTotalSesiones() != null ? tratamiento.getTotalSesiones() : 0;
+            BigDecimal cobrado = tratamiento.getTotalCobrado() != null
+                    ? tratamiento.getTotalCobrado() : BigDecimal.ZERO;
+            deuda = deuda.min(porSesion.multiply(BigDecimal.valueOf(sesiones))
+                    .subtract(cobrado).max(BigDecimal.ZERO));
+        }
+        // Una cita suelta sin precio que se cobra toma el importe como precio, igual que al
+        // cobrarla desde la pantalla de pagos: es la unica lectura posible cuando no hay otro
+        // total contra el que comparar, y deja la cita cuadrada en vez de imposible de cobrar.
+        if (tratamiento == null && precioReferencia.compareTo(BigDecimal.ZERO) <= 0
+                && monto.compareTo(BigDecimal.ZERO) > 0) {
+            cita.setPrecio(monto);
+            deuda = monto;
+        }
+
+        BigDecimal aplicado = monto.min(deuda);
+        BigDecimal sobra    = monto.subtract(aplicado);
+        // Un cobro sin dinero detras ("Sin pago", "Paquete") solo deja constancia de lo que
+        // cubre: no se le puede reconocer un excedente que el paciente nunca puso, y registrar
+        // mas de lo aplicado dejaria el asiento sin cuadrar.
+        boolean conDinero = metodo != null && metodo.cuentaEnCajaOEsDinero();
+        if (!conDinero) {
+            monto = aplicado;
+            sobra = BigDecimal.ZERO;
+        }
+
+        BigDecimal saldoPrevio = paciente.getSaldoAFavor() != null
+                ? paciente.getSaldoAFavor() : BigDecimal.ZERO;
 
         Pago pago = new Pago();
         pago.setTratamiento(tratamiento);
@@ -1385,16 +1457,17 @@ public class CitaService {
         pago.setCita(cita);
         pago.setMetodo(metodo);
         pago.setMontoRecibido(monto);
-        pago.setMontoAplicado(monto);
-        pago.setSaldoGenerado(BigDecimal.ZERO);
-        pago.setSaldoPrevio(BigDecimal.ZERO);
-        pagoRepository.save(pago);
+        pago.setMontoAplicado(aplicado);
+        // saldo_generado no es el excedente: es el saldo con el que el paciente se queda. El que
+        // ya tenia no se toca —no se le consume credito— y encima se le suma lo que sobro.
+        pago.setSaldoPrevio(saldoPrevio);
+        pago.setSaldoGenerado(saldoPrevio.add(sobra));
+        Pago guardado = pagoRepository.save(pago);
 
         if (tratamiento != null) {
-            BigDecimal totalCobradoNuevo = (tratamiento.getTotalCobrado() != null
-                    ? tratamiento.getTotalCobrado()
-                    : BigDecimal.ZERO).add(monto);
-            tratamiento.setTotalCobrado(totalCobradoNuevo);
+            BigDecimal cobrado = tratamiento.getTotalCobrado() != null
+                    ? tratamiento.getTotalCobrado() : BigDecimal.ZERO;
+            tratamiento.setTotalCobrado(cobrado.add(aplicado));
             tratamientoRepository.save(tratamiento);
         }
 
@@ -1404,12 +1477,16 @@ public class CitaService {
         // leen la anulacion (para saber cuanto devolver) y la reprogramacion (para llevarse el
         // dinero a la cita nueva). Cobrado por "Registrar pago" si se llenaba, porque ese camino
         // pasa por PagoService; cobrado al crear la cita, no.
-        if (req.isPagadoInmediato()) {
-            cita.setMontoPagado(monto);
+        cita.setMontoPagado(yaPagado.add(aplicado));
+        // Derivado, no elegido: si se cobro menos de lo que vale, la cita queda PARCIAL y la
+        // deuda se sigue viendo. Marcarla PAGADA de oficio la cerraba debiendo.
+        aplicarEstadoPagoDerivado(cita, cita.getPrecio());
+
+        if (sobra.compareTo(BigDecimal.ZERO) > 0) {
+            sumarSaldoAFavor(paciente, sobra,
+                    "Pagó de más en " + describirCita(cita) + " — el excedente queda a favor", cita);
         }
-        String keyEstadoPago = req.isPagadoInmediato() ? "PAGADA" : "SIN_PAGO";
-        CatEstadoPagoCita estadoPago = catEstadoPagoCitaRepository.findByKey(keyEstadoPago).orElse(null);
-        cita.setEstadoPago(estadoPago);
+        libro.cobro(guardado);
         return citaRepository.save(cita);
     }
 
