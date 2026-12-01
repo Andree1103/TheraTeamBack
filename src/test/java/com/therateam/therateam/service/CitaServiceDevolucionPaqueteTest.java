@@ -3,6 +3,7 @@ package com.therateam.therateam.service;
 import com.therateam.therateam.model.CatEstadoTratamiento;
 import com.therateam.therateam.model.Cita;
 import com.therateam.therateam.model.Paciente;
+import com.therateam.therateam.model.Pago;
 import com.therateam.therateam.model.Sesion;
 import com.therateam.therateam.model.Tratamiento;
 import com.therateam.therateam.repository.CatEstadoPagoCitaRepository;
@@ -20,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -59,6 +61,68 @@ class CitaServiceDevolucionPaqueteTest {
     @InjectMocks private CitaService service;
 
     private static final long PACIENTE_ID = 7L;
+
+    /**
+     * Retirarle el dinero a los cobros lo hace PagoService, y aqui esta mockeado: se le enchufa
+     * la regla de verdad en vez de reescribirla, para que este test no pueda quedarse
+     * comprobando una version vieja de la cuenta. La puerta tiene sus propias pruebas en
+     * RetiroDeLoAplicadoTest.
+     */
+    @org.junit.jupiter.api.BeforeEach
+    void laPuertaDeRetiroEsLaDeVerdad() {
+        lenient().when(pagoService.retirarDeLoAplicado(any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenAnswer(i -> RetiroDeLoAplicado.retirar(i.getArgument(0), i.getArgument(1), i.getArgument(2)));
+    }
+
+    /** Lo que el paciente pago por el paquete, como una sola fila de cobro. */
+    private Pago cobroDelPaquete(Tratamiento paquete, String importe) {
+        Pago p = new Pago();
+        p.setId(900L);
+        p.setMontoRecibido(new BigDecimal(importe));
+        p.setMontoAplicado(new BigDecimal(importe));
+        p.setSaldoPrevio(BigDecimal.ZERO);
+        p.setSaldoGenerado(BigDecimal.ZERO);
+        lenient().when(pagoRepository.findByTratamientoId(paquete.getId())).thenReturn(List.of(p));
+        return p;
+    }
+
+    /**
+     * El invariante que vigila CuadreService: el total cobrado del paquete es la suma de lo que
+     * sus cobros declaran aplicado. Si deja de cumplirse, el reconciliador marca el paquete y
+     * ofrece «corregirlo» subiendo el total — devolviendole al paquete un dinero que el paciente
+     * ya tiene en la mano.
+     */
+    @Test
+    void devolver_en_mano_tambien_baja_lo_que_el_cobro_dice_que_cubre() {
+        Tratamiento paquete = paquete(2, "50", "100");
+        Pago cobro = cobroDelPaquete(paquete, "100");
+        Cita cita = sesionDelPaquete(paquete, 1, "50");
+
+        service.revertirDinero(cita, true, null, "anulaci\u00f3n");
+
+        assertThat(paquete.getTotalCobrado()).isEqualByComparingTo("50");
+        assertThat(cobro.getMontoAplicado()).isEqualByComparingTo("50");
+        assertThat(cobro.getMontoAplicado()).isEqualByComparingTo(paquete.getTotalCobrado());
+        // Salio por el mostrador: no se le reconoce credito encima.
+        assertThat(cobro.getSaldoGenerado()).isEqualByComparingTo("0");
+        // Y lo que entro por caja ese dia sigue dicho: el arqueo no se reescribe.
+        assertThat(cobro.getMontoRecibido()).isEqualByComparingTo("100");
+    }
+
+    @Test
+    void dejarlo_a_favor_tambien_baja_lo_que_el_cobro_dice_que_cubre() {
+        lenient().when(pagoService.elPaqueteRecibioDinero(any())).thenReturn(true);
+        Tratamiento paquete = paquete(2, "50", "100");
+        Pago cobro = cobroDelPaquete(paquete, "100");
+        Cita cita = sesionDelPaquete(paquete, 1, "50");
+
+        service.revertirDinero(cita, false, null, "anulaci\u00f3n");
+
+        assertThat(paquete.getTotalCobrado()).isEqualByComparingTo("50");
+        assertThat(cobro.getMontoAplicado()).isEqualByComparingTo(paquete.getTotalCobrado());
+        // Aqui si: el dinero se queda a favor del paciente y el cobro lo declara.
+        assertThat(cobro.getSaldoGenerado()).isEqualByComparingTo("50");
+    }
 
     @Test
     void devolver_el_dinero_de_una_sesion_deja_el_paquete_sin_deuda() {

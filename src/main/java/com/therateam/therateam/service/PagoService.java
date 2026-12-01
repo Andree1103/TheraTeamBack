@@ -743,6 +743,48 @@ public class PagoService {
     }
 
     /**
+     * Retira de estos pagos `monto` de lo que declaran aplicado, y dice cuanto de eso lo habia
+     * puesto de verdad el paciente.
+     *
+     * Es la unica puerta por la que se le quita dinero a una deuda ya cubierta, y existe porque
+     * faltaba. `monto_aplicado` es cuanto de un pago SIGUE cubriendo deuda ahora mismo, no cuanto
+     * cubrio el dia que se cobro. Esa es la unica lectura con la que la suma de los pagos se
+     * puede comparar contra lo que dicen la cita y el paquete — que es exactamente lo que hace
+     * CuadreService, y lo que ofrece CORREGIR escribiendo la suma encima.
+     *
+     * Hasta ahora, cuatro caminos bajaban total_cobrado o monto_pagado y dejaban el cobro
+     * diciendo que seguia aplicando un dinero ya devuelto: devolver(), revertirComoSaldoAFavor()
+     * y las dos ramas de la anulacion de una sesion de paquete. El reconciliador veia entonces
+     * una diferencia que no existia, y "Corregir" habria vuelto a subir el total del paquete —
+     * cobrandole otra vez al paciente sesiones que ya le fueron reembolsadas. Solo delete()
+     * cuadraba, y de rebote: borra la fila entera.
+     *
+     * Las filas de devolucion no sirven para esto. Nacen con monto_aplicado en 0 —nunca
+     * cubrieron nada, son la constancia de que el dinero salio—, asi que la resta que hace el
+     * reconciliador con ellas resta cero: en la base hay 151 devoluciones y las 151 tienen 0. El
+     * dinero se retira del cobro que lo habia puesto, no de la constancia de que salio.
+     *
+     * Del mas reciente hacia atras, que es de donde sobra. Se saltan las devoluciones (no aplican
+     * nada) y las ventas de producto (es_adicional: no son deuda de terapia).
+     *
+     * `vuelveComoCredito` dice que pasa con lo retirado. Si se queda a favor del paciente, el
+     * pago lo declara en saldo_generado; si sale por el mostrador, el saldo no se toca. Y solo
+     * por la parte que el paciente habia puesto: lo que no tenga respaldo no puede volver como
+     * credito, seria reconocerle un dinero que nunca entrego.
+     *
+     * @return cuanto de lo retirado estaba respaldado por dinero del paciente (efectivo de
+     *         entonces mas el credito suyo que el cobro consumio).
+     */
+    @Transactional
+    public BigDecimal retirarDeLoAplicado(List<Pago> pagos, BigDecimal monto, boolean vuelveComoCredito) {
+        BigDecimal conRespaldo = RetiroDeLoAplicado.retirar(pagos, monto, vuelveComoCredito);
+        if (pagos != null) {
+            pagos.stream().filter(RetiroDeLoAplicado::loToca).forEach(repository::save);
+        }
+        return conRespaldo;
+    }
+
+    /**
      * Devuelve el dinero de un pago sin borrarlo — a diferencia de {@link #delete}, el pago
      * original queda intacto como evidencia de que el dinero entró, y se crea un segundo registro
      * (esDevolucion=true, ligado por pagoOrigenId) como evidencia de que salió. Se usa al anular
@@ -754,7 +796,17 @@ public class PagoService {
         Pago original = repository.findById(pagoOrigenId)
                 .orElseThrow(() -> new IllegalArgumentException("Pago no encontrado: " + pagoOrigenId));
 
+        // Se anota antes de revertir: retirarDeLoAplicado deja el pago en 0 aplicado, y el
+        // importe de la devolucion se mide contra lo que el cobro cubria, no contra lo que le
+        // queda despues.
+        BigDecimal aplicadoAntes = original.getMontoAplicado() != null
+                ? original.getMontoAplicado() : BigDecimal.ZERO;
+
         revertir(original); // deshace el efecto en tratamiento/cita y restaura el saldo previo del paciente
+        // El dinero sale por el mostrador: el cobro deja de decir que lo aplica, y no vuelve
+        // como credito. Sin esto el paquete bajaba y la suma de sus pagos no, que es el
+        // descuadre que veia el reconciliador.
+        retirarDeLoAplicado(List.of(original), aplicadoAntes, false);
 
         // Solo se devuelve en mano lo que entro en mano.
         //
@@ -763,8 +815,7 @@ public class PagoService {
         // contaria dos veces: le vuelve el credito Y los libros dicen que salio plata por el
         // mostrador. Un cobro de 235 hecho con 45 en efectivo y 190 de su saldo devuelve 45;
         // los 190 ya estan de vuelta donde estaban.
-        BigDecimal montoDevuelto = original.elEfectivoQueEntro()
-                .min(original.getMontoAplicado() != null ? original.getMontoAplicado() : BigDecimal.ZERO);
+        BigDecimal montoDevuelto = original.elEfectivoQueEntro().min(aplicadoAntes);
         if (montoDevuelto.compareTo(BigDecimal.ZERO) <= 0) {
             // No entro efectivo: no hay nada que sacar del cajon. El cobro queda deshecho y el
             // saldo restituido, que es toda la devolucion posible.
@@ -1037,6 +1088,11 @@ public class PagoService {
                             motivoMovimiento, p.getCita(), p);
                 });
             }
+
+            // El cobro deja de declarar que aplica ese dinero, que acaba de volver al paciente
+            // como credito. Es la otra mitad de haber bajado total_cobrado / monto_pagado arriba:
+            // sin ella los dos lados dejan de coincidir y el reconciliador marca el paquete.
+            retirarDeLoAplicado(List.of(p), montoAplicado, true);
 
             libro.anulacionAFavor(
                     p.getPaciente() != null ? p.getPaciente().getId() : null,

@@ -62,8 +62,22 @@ class CitaServicePrecioBajadoTest {
     @Mock private PagoRepository pagoRepository;
     @Mock private SaldoMovimientoService saldoMovimientoService;
     @Mock private LibroService libro;
+    @Mock private PagoService pagoService;
 
     @InjectMocks private CitaService service;
+
+    /**
+     * Quitarle a los cobros el dinero que dejan de cubrir lo hace PagoService, y aqui esta
+     * mockeado. Se le enchufa la regla de verdad —la misma clase que usa en produccion— en vez
+     * de reescribirla en el test: si se copiara, el dia que cambie la regla este test seguiria
+     * comprobando la vieja y diria que todo va bien. La puerta en si tiene sus propias pruebas
+     * en RetiroDeLoAplicadoTest.
+     */
+    @org.junit.jupiter.api.BeforeEach
+    void laPuertaDeRetiroEsLaDeVerdad() {
+        lenient().when(pagoService.retirarDeLoAplicado(any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenAnswer(i -> RetiroDeLoAplicado.retirar(i.getArgument(0), i.getArgument(1), i.getArgument(2)));
+    }
 
     private static final long CITA_ID = 3852L;
     private static final long PACIENTE_ID = 14718L;

@@ -851,6 +851,17 @@ public class CitaService {
                 elPaqueteDejaDeCobrarEsaSesion(tratamiento);
                 tratamientoRepository.save(tratamiento);
 
+                // Y los cobros del paquete dejan de declarar que aplican ese dinero.
+                //
+                // Aqui no hay un Pago por sesion —el cobro del paquete esta repartido entre
+                // varias—, asi que se retira de los cobros del paquete, del mas reciente hacia
+                // atras. Falta esta mitad era lo que descuadraba: total_cobrado bajaba y la suma
+                // de los pagos se quedaba arriba, en las dos ramas. La de DINERO tampoco se
+                // salvaba por crear su fila de devolucion: esa fila nace con monto_aplicado en 0
+                // y no resta nada. Ver PagoService.retirarDeLoAplicado.
+                pagoService.retirarDeLoAplicado(pagoRepository.findByTratamientoId(tratamiento.getId()),
+                        montoDeEstaSesion, !devolverComoDinero);
+
                 if (devolverComoDinero) {
                     Long metodoResuelto = metodoId != null ? metodoId : pagoService.metodoMasRecienteDelTratamiento(tratamiento.getId());
                     String numeroSesion = cita.getSesion().getNumero() != null ? " #" + cita.getSesion().getNumero() : "";
@@ -1825,34 +1836,15 @@ public class CitaService {
         // cita a 30 — y el paciente se quedaria con los 5 a favor Y los 5 encima de la cita.
         // Dinero inventado por arreglar dinero perdido.
         //
-        // Del mas reciente hacia atras: el excedente lo dejo el ultimo cobro.
-        BigDecimal conRespaldo = BigDecimal.ZERO;
-        BigDecimal porDescontar = exceso;
-        Long pagoTocado = null;
+        // Esto se escribio aqui primero, cuando parecia un caso suelto; resultó ser la unica
+        // de las cinco formas de retirar dinero que lo hacia. Ahora es de todas:
+        // PagoService.retirarDeLoAplicado.
         List<Pago> pagosDeLaCita = new ArrayList<>(pagoRepository.findByCitaId(cita.getId()));
-        pagosDeLaCita.sort(java.util.Comparator.comparing(Pago::getId).reversed());
-        for (Pago pg : pagosDeLaCita) {
-            if (porDescontar.compareTo(BigDecimal.ZERO) <= 0) break;
-            if (Boolean.TRUE.equals(pg.getEsDevolucion()) || Boolean.TRUE.equals(pg.getEsAdicional())) continue;
-            BigDecimal aplicado = pg.getMontoAplicado() != null ? pg.getMontoAplicado() : BigDecimal.ZERO;
-            BigDecimal quita = aplicado.min(porDescontar);
-            if (quita.compareTo(BigDecimal.ZERO) <= 0) continue;
-
-            BigDecimal recibido = pg.getMontoRecibido() != null ? pg.getMontoRecibido() : BigDecimal.ZERO;
-            BigDecimal previo   = pg.getSaldoPrevio() != null ? pg.getSaldoPrevio() : BigDecimal.ZERO;
-            BigDecimal generado = pg.getSaldoGenerado() != null ? pg.getSaldoGenerado() : BigDecimal.ZERO;
-            // Lo que de verdad habia detras de lo que este pago aplico: el dinero que entro mas
-            // el credito que consumio. Lo que no tenga respaldo no puede volver como credito —
-            // seria reconocerle al paciente un dinero que nunca puso (ver LibroService).
-            BigDecimal respaldoDelPago = recibido.add(previo.subtract(generado).max(BigDecimal.ZERO));
-            conRespaldo = conRespaldo.add(quita.min(respaldoDelPago));
-
-            pg.setMontoAplicado(aplicado.subtract(quita));
-            pg.setSaldoGenerado(generado.add(quita));
-            pagoRepository.save(pg);
-            if (pagoTocado == null) pagoTocado = pg.getId();
-            porDescontar = porDescontar.subtract(quita);
-        }
+        Long pagoTocado = pagosDeLaCita.stream()
+                .filter(pg -> !Boolean.TRUE.equals(pg.getEsDevolucion()) && !Boolean.TRUE.equals(pg.getEsAdicional()))
+                .filter(pg -> pg.getMontoAplicado() != null && pg.getMontoAplicado().compareTo(BigDecimal.ZERO) > 0)
+                .map(Pago::getId).max(java.util.Comparator.naturalOrder()).orElse(null);
+        BigDecimal conRespaldo = pagoService.retirarDeLoAplicado(pagosDeLaCita, exceso, true);
 
         String motivo = "Se le bajo el precio a " + describirCita(cita) + " — los S/ "
                 + exceso.setScale(2, RoundingMode.HALF_UP) + " cobrados de mas quedan a favor";

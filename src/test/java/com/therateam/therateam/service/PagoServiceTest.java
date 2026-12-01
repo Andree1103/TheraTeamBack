@@ -442,4 +442,72 @@ class PagoServiceTest {
         assertThat(cita.getMontoPagado()).isEqualByComparingTo("0");
         assertThat(cita.getEstadoPago().getKey()).isEqualTo("SIN_PAGO");
     }
+
+    // ─────────── Retirar dinero deja el cobro diciendo lo que de verdad cubre ───────────
+    //
+    // monto_aplicado es cuanto de un pago SIGUE cubriendo deuda. Mientras no lo fuera, cada
+    // devolucion dejaba el paquete por debajo de la suma de sus pagos y CuadreService marcaba
+    // el paquete como descuadrado, ofreciendo «corregirlo» hacia arriba — es decir, cobrarle
+    // otra vez al paciente lo que ya le habian devuelto. 28 paquetes y S/ 4.118 en produccion.
+    //
+    // delete() nunca tuvo el problema, pero de rebote: borra la fila, asi que la suma baja sola.
+
+    @Test
+    void revertirComoSaldoAFavor_dejaElCobroDiciendoLoQueDeVerdadCubre() {
+        Tratamiento t = tratamiento(new BigDecimal("50"), 10, new BigDecimal("500"));
+        when(tratamientoRepository.findById(1L)).thenReturn(Optional.of(t));
+        Paciente paciente = paciente(BigDecimal.ZERO);
+        when(pacienteRepository.findById(1L)).thenReturn(Optional.of(paciente));
+
+        Pago cobro = pagoParaTratamiento(1L, new BigDecimal("100"));
+        cobro.setId(7L);
+        cobro.setTrajoDinero(true);
+        cobro.setMontoAplicado(new BigDecimal("100"));
+        cobro.setSaldoPrevio(BigDecimal.ZERO);
+        cobro.setSaldoGenerado(BigDecimal.ZERO);
+        when(repository.findById(7L)).thenReturn(Optional.of(cobro));
+
+        service.revertirComoSaldoAFavor(7L, "Anulaci\u00f3n de cita");
+
+        assertThat(t.getTotalCobrado()).isEqualByComparingTo("400");
+        // La mitad que faltaba: el cobro deja de decir que aplica esos 100.
+        assertThat(cobro.getMontoAplicado()).isEqualByComparingTo("0");
+        // El dinero se queda a favor del paciente, y el cobro lo declara.
+        assertThat(paciente.getSaldoAFavor()).isEqualByComparingTo("100");
+        assertThat(cobro.getSaldoGenerado()).isEqualByComparingTo("100");
+        // Lo que entro por caja ese dia no se reescribe.
+        assertThat(cobro.getMontoRecibido()).isEqualByComparingTo("100");
+    }
+
+    @Test
+    void devolver_dejaElCobroDiciendoLoQueDeVerdadCubre() {
+        Tratamiento t = tratamiento(new BigDecimal("50"), 10, new BigDecimal("500"));
+        when(tratamientoRepository.findById(1L)).thenReturn(Optional.of(t));
+        Paciente paciente = paciente(BigDecimal.ZERO);
+        when(pacienteRepository.findById(1L)).thenReturn(Optional.of(paciente));
+        when(sesionRepository.findByTratamientoIdWithCita(1L)).thenReturn(List.of());
+        when(catMetodoPagoRepository.findAll()).thenReturn(List.of());
+
+        Pago cobro = pagoParaTratamiento(1L, new BigDecimal("100"));
+        cobro.setId(7L);
+        cobro.setTrajoDinero(true);
+        cobro.setMontoAplicado(new BigDecimal("100"));
+        cobro.setSaldoPrevio(BigDecimal.ZERO);
+        cobro.setSaldoGenerado(BigDecimal.ZERO);
+        when(repository.findById(7L)).thenReturn(Optional.of(cobro));
+
+        Pago devolucion = service.devolver(7L);
+
+        assertThat(t.getTotalCobrado()).isEqualByComparingTo("400");
+        assertThat(cobro.getMontoAplicado()).isEqualByComparingTo("0");
+        // Sale por el mostrador: no se le reconoce credito encima.
+        assertThat(cobro.getSaldoGenerado()).isEqualByComparingTo("0");
+        assertThat(paciente.getSaldoAFavor()).isEqualByComparingTo("0");
+        // Y la constancia de que el dinero salio se graba igual. No sirve para cuadrar —nace
+        // con monto_aplicado en 0—, solo para dejar rastro.
+        assertThat(devolucion).isNotNull();
+        assertThat(devolucion.getMontoRecibido()).isEqualByComparingTo("100");
+        assertThat(devolucion.getMontoAplicado()).isEqualByComparingTo("0");
+        assertThat(devolucion.getEsDevolucion()).isTrue();
+    }
 }

@@ -25,7 +25,20 @@ import java.util.List;
  *
  * Las citas anuladas, las inasistencias y las reprogramadas quedan FUERA: ahi monto_pagado se
  * puso a cero a proposito al revertir, y su pago sigue existiendo como historia. Recalcularlas
- * les devolveria el dinero que justamente se les quito.
+ * les devolveria el dinero que justamente se les quito. Con los pagos ya al dia (ver abajo) esa
+ * exclusion dejo de ser necesaria, pero se mantiene: quitarla en la misma tanda que el arreglo
+ * de los escritores haria imposible saber cual de los dos cambio lo que se ve.
+ *
+ * Lo que se suma es monto_aplicado, y lo que significa es "cuanto de este pago SIGUE cubriendo
+ * deuda ahora mismo" — no cuanto cubrio el dia del cobro. Quien retira dinero de una deuda ya
+ * cubierta esta obligado a bajarlo (PagoService.retirarDeLoAplicado); hasta que eso fue cierto,
+ * la suma de aqui ignoraba todas las devoluciones y este reconciliador marcaba como descuadrados
+ * paquetes que estaban bien, ofreciendo "corregirlos" hacia arriba.
+ *
+ * Aqui habia un CASE que restaba las filas de devolucion. No restaba nada: una devolucion nace
+ * con monto_aplicado en 0 —es la constancia de que el dinero salio, no un cobro—, asi que
+ * restarla restaba cero, las 151 veces que hay en la base. Esa linea es la razon de que el fallo
+ * pasara desapercibido: parecia que las devoluciones estaban contempladas.
  */
 @Service
 @RequiredArgsConstructor
@@ -40,7 +53,7 @@ public class CuadreService {
         JOIN pacientes p ON p.id = c.paciente_id
         JOIN cat_estados_cita e ON e.id = c.estado_id
         CROSS JOIN LATERAL (
-          SELECT COALESCE(sum(CASE WHEN pg.es_devolucion THEN -pg.monto_aplicado ELSE pg.monto_aplicado END),0) AS calculado
+          SELECT COALESCE(sum(pg.monto_aplicado),0) AS calculado
           FROM pagos pg WHERE pg.cita_id = c.id AND NOT COALESCE(pg.es_adicional,false)) x
         WHERE c.eliminado = false AND c.sesion_id IS NULL
           AND e.key NOT IN ('ANULADA','NO_ASISTIO','REPROGRAMADA')
@@ -51,7 +64,7 @@ public class CuadreService {
         SELECT t.id, COALESCE(t.nombre,'') AS quien, COALESCE(t.total_cobrado,0) AS guardado, x.calculado
         FROM tratamientos t
         CROSS JOIN LATERAL (
-          SELECT COALESCE(sum(CASE WHEN pg.es_devolucion THEN -pg.monto_aplicado ELSE pg.monto_aplicado END),0) AS calculado
+          SELECT COALESCE(sum(pg.monto_aplicado),0) AS calculado
           FROM pagos pg WHERE pg.tratamiento_id = t.id) x
         WHERE abs(COALESCE(t.total_cobrado,0) - x.calculado) > 0.01
         """;
