@@ -119,6 +119,14 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                     authorities.add(new SimpleGrantedAuthority("PUEDE_VER_SALDO_INICIAL"));
                 }
 
+                // Y quien ve lo cobrado en el mes entero, que es una cifra de gestion y no
+                // del arqueo del turno. Sin fallback para tokens viejos: la pestana no existia,
+                // asi que nadie pierde nada al no traerlo; al volver a entrar ya viene.
+                Boolean veIngresosMes = claims.get("puedeVerIngresosMes", Boolean.class);
+                if (Boolean.TRUE.equals(veIngresosMes)) {
+                    authorities.add(new SimpleGrantedAuthority("PUEDE_VER_INGRESOS_MES"));
+                }
+
                 // Y quien puede mover la hora de corte, que no es operar la caja sino cambiar
                 // la regla que la parte en dos.
                 Boolean editaCorte = claims.get("puedeEditarHoraCorte", Boolean.class);

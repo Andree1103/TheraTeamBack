@@ -44,6 +44,17 @@ public class CatRol {
     private Boolean puedeVerSaldoInicial;
 
     /**
+     * Si el rol ve la pestaña "Mes" de Caja: lo cobrado en el mes entero.
+     *
+     * Aparte de ver el saldo inicial a propósito, aunque los dos sean cifras de dirección. El
+     * saldo inicial es cuánto hay acumulado; esto es cuánto se facturó en el mes. Puede
+     * interesar dar lo segundo sin lo primero — a quien lleva las metas del mes, por ejemplo—
+     * y con una sola bandera eso no se podría.
+     */
+    @Column(name = "puede_ver_ingresos_mes")
+    private Boolean puedeVerIngresosMes;
+
+    /**
      * Si el rol puede cambiar la hora de corte de la caja.
      *
      * Aparte del "editar" del modulo Caja a proposito: ese permiso es para operar el dia

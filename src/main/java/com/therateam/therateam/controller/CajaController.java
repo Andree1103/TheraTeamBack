@@ -3,6 +3,7 @@ package com.therateam.therateam.controller;
 import org.springframework.security.access.prepost.PreAuthorize;
 
 import com.therateam.therateam.dto.CajaResumenDTO;
+import com.therateam.therateam.dto.CajaResumenMesDTO;
 import com.therateam.therateam.dto.CerrarCajaRequest;
 import com.therateam.therateam.model.CierreCaja;
 import com.therateam.therateam.service.CajaService;
@@ -38,6 +39,23 @@ public class CajaController {
     public CajaResumenDTO resumen(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fecha,
                                    @RequestParam(required = false) Integer turno) {
         return service.resumenDia(fecha, turno);
+    }
+
+    /**
+     * GET /api/caja/resumen-mes?anio=2026&mes=11 — lo cobrado en el mes, sin arqueo.
+     *
+     * Permiso propio, no el "ver" del módulo: quien cierra un turno necesita ver su turno, y
+     * el total del mes es una cifra de dirección. Se concede por rol desde Seguridad > Roles,
+     * igual que ver el saldo inicial.
+     *
+     * Se comprueba aquí y no solo escondiendo la pestaña: ocultar un botón no protege un
+     * endpoint que cualquiera puede llamar con el token que ya tiene.
+     */
+    @PreAuthorize("hasAuthority('PUEDE_VER_INGRESOS_MES')")
+    @GetMapping("/resumen-mes")
+    public CajaResumenMesDTO resumenMes(@RequestParam(required = false) Integer anio,
+                                        @RequestParam(required = false) Integer mes) {
+        return service.resumenMes(anio, mes);
     }
 
     @PreAuthorize("hasAuthority('MODULO_CAJA_CREAR')")

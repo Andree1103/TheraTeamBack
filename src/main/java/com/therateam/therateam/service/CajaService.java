@@ -1,6 +1,7 @@
 package com.therateam.therateam.service;
 
 import com.therateam.therateam.dto.CajaResumenDTO;
+import com.therateam.therateam.dto.CajaResumenMesDTO;
 import com.therateam.therateam.dto.CerrarCajaRequest;
 import com.therateam.therateam.model.CierreCaja;
 import com.therateam.therateam.model.Configuracion;
@@ -108,40 +109,13 @@ public class CajaService {
         LocalDateTime inicioRango = turno == 1 ? fecha.atStartOfDay() : fecha.atTime(corte);
         LocalDateTime finRango = turno == 1 ? fecha.atTime(corte) : fecha.plusDays(1).atStartOfDay();
 
-        List<CajaResumenDTO.IngresoMetodo> ingresosPorMetodo = pagoRepository
-                .sumMontoPorMetodoEntreFechas(inicioRango, finRango).stream()
-                .map(row -> new CajaResumenDTO.IngresoMetodo(
-                        (Long) row[0],
-                        row[1] != null ? (String) row[1] : "Sin método",
-                        (BigDecimal) row[2]))
-                .collect(Collectors.toList());
+        Ingresos ingresos = ingresosEntre(inicioRango, finRango);
+        List<CajaResumenDTO.IngresoMetodo> ingresosPorMetodo = ingresos.porMetodo();
+        BigDecimal totalIngresos = ingresos.total();
 
-        BigDecimal totalIngresos = ingresosPorMetodo.stream()
-                .map(CajaResumenDTO.IngresoMetodo::getMonto)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        // Lo cobrado con un metodo que no es dinero en caja. Va aparte y no toca el arqueo:
-        // el cierre tiene que cuadrar contra lo que hay en el cajon, y de esto no hay nada.
-        List<CajaResumenDTO.IngresoMetodo> fueraDeCaja = pagoRepository
-                .sumFueraDeCajaEntreFechas(inicioRango, finRango).stream()
-                .map(row -> new CajaResumenDTO.IngresoMetodo(
-                        (Long) row[0],
-                        row[1] != null ? (String) row[1] : "Sin método",
-                        (BigDecimal) row[2]))
-                .collect(Collectors.toList());
-        BigDecimal totalFueraDeCaja = fueraDeCaja.stream()
-                .map(CajaResumenDTO.IngresoMetodo::getMonto)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        // El mismo dinero, cortado por concepto en vez de por método de pago. Son excluyentes
-        // entre sí y su suma da totalIngresos — dos vistas del mismo total, no dos totales.
-        List<CajaResumenDTO.IngresoConcepto> ingresosPorConcepto = new java.util.ArrayList<>();
-        agregarConcepto(ingresosPorConcepto, "TERAPIAS", "Terapias y paquetes",
-                pagoRepository.sumTerapiasEntreFechas(inicioRango, finRango));
-        agregarConcepto(ingresosPorConcepto, "PRODUCTOS", "Productos",
-                pagoRepository.sumProductosEntreFechas(inicioRango, finRango));
-        agregarConcepto(ingresosPorConcepto, "OTROS", "Otros cobros",
-                pagoRepository.sumOtrosCobrosEntreFechas(inicioRango, finRango));
+        List<CajaResumenDTO.IngresoMetodo> fueraDeCaja = ingresos.fueraDeCaja();
+        BigDecimal totalFueraDeCaja = ingresos.totalFueraDeCaja();
+        List<CajaResumenDTO.IngresoConcepto> ingresosPorConcepto = ingresos.porConcepto();
 
         // Qué se vendió en el turno: el detalle detrás de la fila "Productos".
         List<VentaResumenDTO> ventasPorProducto = ventaItemRepository.resumenPorProducto(inicioRango, finRango);
@@ -174,6 +148,90 @@ public class CajaService {
                 cobrosAdicionales, fueraDeCaja, totalFueraDeCaja, totalIngresos,
                 devoluciones, detalleDevoluciones,
                 egresos, comentario, saldoFinal, cerrado, cerradoPorNombre);
+    }
+
+    /**
+     * Lo que entró en un tramo de tiempo, en los dos cortes que se usan en pantalla: por método
+     * de pago y por concepto, más lo cobrado con métodos que no son dinero en caja.
+     *
+     * Está aparte porque lo piden el turno y el mes, y son la misma pregunta hecha sobre un
+     * rango distinto. Mientras salga de aquí, no puede pasar que un cambio en cómo se reparte
+     * un cobro aparezca en una pantalla y en la otra no.
+     */
+    private Ingresos ingresosEntre(LocalDateTime inicio, LocalDateTime fin) {
+        List<CajaResumenDTO.IngresoMetodo> porMetodo = pagoRepository
+                .sumMontoPorMetodoEntreFechas(inicio, fin).stream()
+                .map(row -> new CajaResumenDTO.IngresoMetodo(
+                        (Long) row[0],
+                        row[1] != null ? (String) row[1] : "Sin método",
+                        (BigDecimal) row[2]))
+                .collect(Collectors.toList());
+        BigDecimal total = porMetodo.stream()
+                .map(CajaResumenDTO.IngresoMetodo::getMonto)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        // Lo cobrado con un metodo que no es dinero en caja. Va aparte y no toca el arqueo:
+        // el cierre tiene que cuadrar contra lo que hay en el cajon, y de esto no hay nada.
+        List<CajaResumenDTO.IngresoMetodo> fueraDeCaja = pagoRepository
+                .sumFueraDeCajaEntreFechas(inicio, fin).stream()
+                .map(row -> new CajaResumenDTO.IngresoMetodo(
+                        (Long) row[0],
+                        row[1] != null ? (String) row[1] : "Sin método",
+                        (BigDecimal) row[2]))
+                .collect(Collectors.toList());
+        BigDecimal totalFueraDeCaja = fueraDeCaja.stream()
+                .map(CajaResumenDTO.IngresoMetodo::getMonto)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        // El mismo dinero, cortado por concepto en vez de por método de pago. Son excluyentes
+        // entre sí y su suma da el total — dos vistas del mismo dinero, no dos totales.
+        List<CajaResumenDTO.IngresoConcepto> porConcepto = new java.util.ArrayList<>();
+        agregarConcepto(porConcepto, "TERAPIAS", "Terapias y paquetes",
+                pagoRepository.sumTerapiasEntreFechas(inicio, fin));
+        agregarConcepto(porConcepto, "PRODUCTOS", "Productos",
+                pagoRepository.sumProductosEntreFechas(inicio, fin));
+        agregarConcepto(porConcepto, "OTROS", "Otros cobros",
+                pagoRepository.sumOtrosCobrosEntreFechas(inicio, fin));
+
+        return new Ingresos(porMetodo, total, fueraDeCaja, totalFueraDeCaja, porConcepto);
+    }
+
+    /** Los ingresos de un rango, en los cortes que se enseñan. Interno: no sale al JSON. */
+    private record Ingresos(List<CajaResumenDTO.IngresoMetodo> porMetodo,
+                            BigDecimal total,
+                            List<CajaResumenDTO.IngresoMetodo> fueraDeCaja,
+                            BigDecimal totalFueraDeCaja,
+                            List<CajaResumenDTO.IngresoConcepto> porConcepto) {}
+
+    /**
+     * Lo cobrado en un mes entero. Sin turnos, sin saldo inicial y sin arqueo.
+     *
+     * El turno se parte por la hora de corte porque ahí hay que contar el cajon y firmar; un mes
+     * no se cuenta, se mira. Por eso esto no es la suma de los cierres sino una consulta propia
+     * sobre el periodo: así un mes con turnos sin cerrar da la misma cifra que uno con todos
+     * cerrados, que es lo que se espera de "cuánto se cobró en noviembre".
+     */
+    @Transactional(readOnly = true)
+    public CajaResumenMesDTO resumenMes(Integer anioParam, Integer mesParam) {
+        LocalDate hoy = LocalDate.now();
+        int anio = anioParam != null ? anioParam : hoy.getYear();
+        int mes = mesParam != null ? mesParam : hoy.getMonthValue();
+        if (mes < 1 || mes > 12) {
+            throw new IllegalArgumentException("El mes tiene que estar entre 1 y 12.");
+        }
+        if (anio < 2000 || anio > 2100) {
+            throw new IllegalArgumentException("El año no parece válido.");
+        }
+
+        LocalDate primero = LocalDate.of(anio, mes, 1);
+        LocalDate ultimo = primero.withDayOfMonth(primero.lengthOfMonth());
+        // Hasta el arranque del dia siguiente, no hasta las 23:59: un cobro de las 23:59:30 del
+        // ultimo dia del mes es de este mes.
+        Ingresos ingresos = ingresosEntre(primero.atStartOfDay(), ultimo.plusDays(1).atStartOfDay());
+
+        return new CajaResumenMesDTO(anio, mes, primero, ultimo,
+                ingresos.porMetodo(), ingresos.porConcepto(), ingresos.total(),
+                ingresos.fueraDeCaja(), ingresos.totalFueraDeCaja());
     }
 
     /** Solo se lista el concepto que movió plata: un cero cada día es ruido en el cierre. */

@@ -13,6 +13,30 @@ import java.util.List;
 @Repository
 public interface PagoRepository extends JpaRepository<Pago, Long> {
     List<Pago> findByTratamientoId(Long tratamientoId);
+
+    /**
+     * Cuando se pago por ultima vez cada uno de estos paquetes.
+     *
+     * Una sola consulta agrupada para toda la pagina, no una por fila: este dato se ensena en
+     * un listado y un N+1 aqui se nota.
+     *
+     * Que cuenta como pago: cualquier cobro del paquete donde el paciente puso algo, sea
+     * efectivo o saldo a favor suyo de antes. No cuentan las devoluciones —ahi el dinero sale,
+     * y poner su fecha como "ultimo pago" seria justo al reves— ni las ventas de producto. La
+     * condicion mira el dinero y no el metodo: un cobro pagado entero con el saldo del paciente
+     * tiene trajoDinero en false porque no entro nada en caja ese dia, y aun asi es un pago.
+     */
+    @Query("""
+        SELECT pg.tratamiento.id, MAX(pg.fechaPago)
+        FROM Pago pg
+        WHERE pg.tratamiento.id IN :tratamientoIds
+          AND pg.esDevolucion = false
+          AND pg.esAdicional = false
+          AND (COALESCE(pg.montoRecibido, 0) > 0
+               OR COALESCE(pg.saldoPrevio, 0) - COALESCE(pg.saldoGenerado, 0) > 0)
+        GROUP BY pg.tratamiento.id
+        """)
+    List<Object[]> fechaUltimoPagoPorTratamiento(@Param("tratamientoIds") List<Long> tratamientoIds);
     List<Pago> findByPacienteId(Long pacienteId);
     List<Pago> findByCitaId(Long citaId);
 

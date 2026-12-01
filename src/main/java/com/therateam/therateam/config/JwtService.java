@@ -66,6 +66,7 @@ public class JwtService {
                 .claim("puedeExportar", usuario.getRol() != null && Boolean.TRUE.equals(usuario.getRol().getPuedeExportar()))
                 .claim("puedeCorregirAtencion", usuario.getRol() != null && Boolean.TRUE.equals(usuario.getRol().getPuedeCorregirAtencion()))
                 .claim("puedeVerSaldoInicial", usuario.getRol() != null && Boolean.TRUE.equals(usuario.getRol().getPuedeVerSaldoInicial()))
+                .claim("puedeVerIngresosMes", usuario.getRol() != null && Boolean.TRUE.equals(usuario.getRol().getPuedeVerIngresosMes()))
                 .claim("puedeEditarHoraCorte", usuario.getRol() != null && Boolean.TRUE.equals(usuario.getRol().getPuedeEditarHoraCorte()))
                 .claim("puedeMarcarCita", usuario.getRol() != null && Boolean.TRUE.equals(usuario.getRol().getPuedeMarcarCita()))
                 .claim("puedeDarCredito", usuario.getRol() != null && Boolean.TRUE.equals(usuario.getRol().getPuedeDarCredito()))

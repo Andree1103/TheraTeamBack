@@ -25,6 +25,8 @@ public class LoginResponse {
     private boolean puedeCorregirAtencion;
     /** Viene del ROL: si es false, la pantalla de Caja no muestra el saldo inicial. */
     private boolean puedeVerSaldoInicial;
+    /** Viene del ROL: si es false, la pantalla de Caja no ofrece la pestaña "Mes". */
+    private boolean puedeVerIngresosMes;
     /** Viene del ROL: si es false, no se puede cambiar la hora de corte de la caja. */
     private boolean puedeEditarHoraCorte;
     /** Viene del ROL: si es false, el front no ofrece marcar que paso con una cita. */

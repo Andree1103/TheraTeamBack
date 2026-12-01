@@ -44,6 +44,7 @@ public class CatRolService {
             // seguia desmarcada. Un permiso que no se puede conceder es peor que uno que no
             // existe, porque parece que esta puesto.
             existing.setPuedeVerSaldoInicial(Boolean.TRUE.equals(data.getPuedeVerSaldoInicial()));
+            existing.setPuedeVerIngresosMes(Boolean.TRUE.equals(data.getPuedeVerIngresosMes()));
             existing.setPuedeEditarHoraCorte(Boolean.TRUE.equals(data.getPuedeEditarHoraCorte()));
             existing.setPuedeMarcarCita(Boolean.TRUE.equals(data.getPuedeMarcarCita()));
             existing.setPuedeDarCredito(Boolean.TRUE.equals(data.getPuedeDarCredito()));

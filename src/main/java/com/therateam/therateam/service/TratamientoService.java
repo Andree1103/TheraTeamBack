@@ -41,8 +41,9 @@ public class TratamientoService {
     public Page<TratamientoDTO> findAllPaged(Pageable pageable, String paciente, String terapeuta,
                                               Long tipoTerapiaId, String estado,
                                               java.time.LocalDate desde, java.time.LocalDate hasta) {
-        return conConteoDeCitas(repository.findAllProjected(blankToNull(paciente), blankToNull(terapeuta),
-                tipoTerapiaId, blankToNull(estado), desde, hasta, pageable));
+        return conFechaDelUltimoPago(
+                conConteoDeCitas(repository.findAllProjected(blankToNull(paciente), blankToNull(terapeuta),
+                        tipoTerapiaId, blankToNull(estado), desde, hasta, pageable)));
     }
 
     /**
@@ -88,18 +89,39 @@ public class TratamientoService {
         return pagina;
     }
 
+    /**
+     * Pone en cada paquete de la pagina cuando se le pago por ultima vez.
+     *
+     * Aparte de conConteoDeCitas porque no todas las pantallas quieren los dos: la ficha del
+     * paciente lista paquetes sin contar citas, y cargarle esa consulta para esto seria pagar
+     * por lo que no usa. Una sola consulta agrupada para toda la pagina.
+     */
+    private Page<TratamientoDTO> conFechaDelUltimoPago(Page<TratamientoDTO> pagina) {
+        List<Long> ids = pagina.getContent().stream().map(TratamientoDTO::getId)
+                .filter(java.util.Objects::nonNull).toList();
+        if (ids.isEmpty()) return pagina;
+        java.util.Map<Long, java.time.LocalDateTime> ultimoPago = new java.util.HashMap<>();
+        for (Object[] f : pagoRepository.fechaUltimoPagoPorTratamiento(ids)) {
+            if (f[1] != null) {
+                ultimoPago.put(((Number) f[0]).longValue(), (java.time.LocalDateTime) f[1]);
+            }
+        }
+        pagina.getContent().forEach(dto -> dto.setFechaUltimoPago(ultimoPago.get(dto.getId())));
+        return pagina;
+    }
+
     private static String blankToNull(String s) {
         return (s == null || s.isBlank()) ? null : s.trim();
     }
 
     @Transactional(readOnly = true)
     public Page<TratamientoDTO> findByPacientePaged(Long pacienteId, Pageable pageable) {
-        return repository.findByPacienteIdProjected(pacienteId, pageable);
+        return conFechaDelUltimoPago(repository.findByPacienteIdProjected(pacienteId, pageable));
     }
 
     @Transactional(readOnly = true)
     public Page<TratamientoDTO> findByTerapeutaPaged(Long terapeutaId, Pageable pageable) {
-        return repository.findByTerapeutaIdProjected(terapeutaId, pageable);
+        return conFechaDelUltimoPago(repository.findByTerapeutaIdProjected(terapeutaId, pageable));
     }
 
     public List<Tratamiento> findAll() { return repository.findAll(); }
@@ -435,6 +457,14 @@ public class TratamientoService {
             dto.setEstadoKey(t.getEstado().getKey());
             dto.setEstadoNombre(t.getEstado().getNombre());
             dto.setEstadoColor(t.getEstado().getColorHex());
+        }
+
+        // La misma consulta que usa el listado, con un solo id: si un dia cambia que cuenta
+        // como pago, cambia en la ficha y en la lista a la vez.
+        if (t.getId() != null) {
+            pagoRepository.fechaUltimoPagoPorTratamiento(List.of(t.getId())).stream().findFirst()
+                    .filter(f -> f[1] != null)
+                    .ifPresent(f -> dto.setFechaUltimoPago((java.time.LocalDateTime) f[1]));
         }
 
         return dto;

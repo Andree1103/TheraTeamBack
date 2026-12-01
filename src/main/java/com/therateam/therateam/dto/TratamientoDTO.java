@@ -74,6 +74,19 @@ public class TratamientoDTO {
     private BigDecimal saldoAFavor;
 
     private LocalDate fechaInicio;
+
+    /**
+     * Cuando se le pago por ultima vez a este paquete. Null si todavia no ha entrado nada.
+     *
+     * No sale de la proyeccion sino de una consulta aparte (ver TratamientoService): la de
+     * paquetes ya trae lo suyo y colgarle una subconsulta correlacionada la frenaria en todas
+     * las pantallas por un dato que solo se ensena en la ficha.
+     *
+     * Cuenta como pago tanto el efectivo como lo pagado con el saldo a favor del paciente: ese
+     * saldo es dinero que el puso antes. No cuentan las devoluciones, que son dinero saliendo.
+     */
+    private LocalDateTime fechaUltimoPago;
+
     private String notas;
     private LocalDateTime createdAt;
     private String usuarioCreacionNombre;
