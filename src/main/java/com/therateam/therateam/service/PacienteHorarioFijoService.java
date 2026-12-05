@@ -94,6 +94,14 @@ public class PacienteHorarioFijoService {
                 .orElseThrow(() -> new IllegalArgumentException("Paciente no encontrado"));
 
         List<HorarioFijoRequest> entrada = lineas != null ? lineas : List.of();
+        // Las casillas que el paciente YA tenia. Hacen falta para la regla del terapeuta de baja
+        // de mas abajo: la pantalla manda el horario completo, asi que una linea vieja llega
+        // igual que una nueva y sin esto no habria forma de distinguirlas.
+        Set<String> yaTenia = new HashSet<>();
+        for (PacienteHorarioFijo h : repository.delPaciente(pacienteId)) {
+            yaTenia.add(casilla(h.getTerapeuta() != null ? h.getTerapeuta().getId() : null,
+                    h.getDiaSemana(), h.getHoraInicio()));
+        }
         // La tabla tiene un UNIQUE sobre (paciente, terapeuta, día, hora). Sin este control, dos
         // líneas iguales llegaban hasta la base y el error salía como "datos no válidos".
         Set<String> vistas = new HashSet<>();
@@ -109,7 +117,7 @@ public class PacienteHorarioFijoService {
                 throw new IllegalArgumentException("La hora de fin debe ser posterior a la de inicio.");
             }
 
-            String clave = r.getTerapeutaId() + "|" + r.getDiaSemana() + "|" + r.getHoraInicio();
+            String clave = casilla(r.getTerapeutaId(), r.getDiaSemana(), r.getHoraInicio());
             if (!vistas.add(clave)) {
                 throw new IllegalArgumentException(
                         "Hay dos horarios repetidos para el mismo terapeuta el " + DIAS.get(r.getDiaSemana())
@@ -120,6 +128,7 @@ public class PacienteHorarioFijoService {
             horario.setPaciente(paciente);
             var terapeuta = terapeutaRepository.findById(r.getTerapeutaId())
                     .orElseThrow(() -> new IllegalArgumentException("Terapeuta no encontrado"));
+            exigirTerapeutaActivo(terapeuta, r, yaTenia.contains(clave));
             horario.setTerapeuta(terapeuta);
             if (r.getTipoTerapiaId() != null) {
                 horario.setTipoTerapia(tipoTerapiaRepository.findById(r.getTipoTerapiaId())
@@ -138,6 +147,36 @@ public class PacienteHorarioFijoService {
         // el horario que ya tenía en vez de quedarse sin ninguno.
         repository.borrarDelPaciente(pacienteId);
         return repository.saveAll(aGuardar);
+    }
+
+    /**
+     * Un horario fijo nuevo no se le puede apuntar a un terapeuta dado de baja.
+     *
+     * Un horario fijo dice "este paciente viene los martes a las 10 con X": es agenda a futuro,
+     * y con alguien que ya salio de la clinica no se cumple. Misma regla que en las citas y en
+     * los paquetes nuevos, en el tercer sitio que escribe a futuro — era el unico que no la
+     * tenia, asi que la pantalla filtraba y el servidor aceptaba igual.
+     *
+     * `yaLaTenia` es la parte que no se puede saltar: esta pantalla reemplaza el horario
+     * COMPLETO del paciente, asi que las lineas viejas vuelven a pasar por aqui en cada guardado.
+     * Sin esa excepcion, un paciente al que se le fue el terapeuta se quedaria con su horario
+     * congelado —no se le podria ni anadir una hora con otro— que es lo contrario de lo que hay
+     * que hacer con esos casos. La linea vieja se deja pasar; la nueva, no.
+     */
+    private void exigirTerapeutaActivo(Terapeuta t, HorarioFijoRequest r, boolean yaLaTenia) {
+        if (yaLaTenia || t == null || !Boolean.FALSE.equals(t.getActivo())) return;
+        String nombre = nombreDe(t);
+        throw new IllegalArgumentException(
+                (nombre.isEmpty() ? "El terapeuta" : nombre)
+                        + " figura de baja — no se le pueden apuntar horarios fijos nuevos"
+                        + (r.getDiaSemana() != null ? " (" + DIAS.get(r.getDiaSemana())
+                                + " a las " + r.getHoraInicio() + ")" : "")
+                        + ". Si volvió a la clínica, reactívalo desde Terapeutas.");
+    }
+
+    /** La identidad de una casilla, igual que el UNIQUE de la tabla: quien, que dia, a que hora. */
+    private static String casilla(Long terapeutaId, Integer diaSemana, java.time.LocalTime horaInicio) {
+        return terapeutaId + "|" + diaSemana + "|" + horaInicio;
     }
 
     /**
