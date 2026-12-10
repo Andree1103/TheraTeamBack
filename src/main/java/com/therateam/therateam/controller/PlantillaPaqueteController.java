@@ -40,7 +40,10 @@ public class PlantillaPaqueteController {
 
     @PreAuthorize("hasAuthority('MODULO_PAQUETES_ELIMINAR')")
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> delete(@PathVariable Long id) {
-        return service.delete(id) ? ResponseEntity.noContent().build() : ResponseEntity.notFound().build();
+    /** Sigue siendo DELETE y sigue devolviendo 204, pero lo que hace es dar de baja. */
+    public ResponseEntity<Void> darDeBaja(@PathVariable Long id) {
+        return service.darDeBaja(id)
+                ? ResponseEntity.noContent().build()
+                : ResponseEntity.notFound().build();
     }
 }

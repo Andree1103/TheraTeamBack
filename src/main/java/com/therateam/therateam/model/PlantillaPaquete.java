@@ -13,7 +13,7 @@ import java.math.BigDecimal;
 @Entity
 @Table(name = "plantillas_paquete")
 @Data @NoArgsConstructor @AllArgsConstructor
-public class PlantillaPaquete {
+public class PlantillaPaquete implements Catalogo {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 

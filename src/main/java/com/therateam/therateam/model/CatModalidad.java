@@ -6,7 +6,7 @@ import lombok.*;
 @Entity
 @Table(name = "cat_modalidades")
 @Data @NoArgsConstructor @AllArgsConstructor
-public class CatModalidad {
+public class CatModalidad implements CatalogoConClave {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
     @Column(name = "key") private String key;

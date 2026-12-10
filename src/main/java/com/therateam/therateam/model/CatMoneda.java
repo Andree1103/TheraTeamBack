@@ -6,7 +6,7 @@ import lombok.*;
 @Entity
 @Table(name = "cat_monedas")
 @Data @NoArgsConstructor @AllArgsConstructor
-public class CatMoneda {
+public class CatMoneda implements Catalogo {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
     private String codigo;

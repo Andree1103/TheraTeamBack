@@ -8,7 +8,7 @@ import lombok.*;
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
-public class TipoTerapia {
+public class TipoTerapia implements CatalogoConClave {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

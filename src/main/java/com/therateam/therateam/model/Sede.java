@@ -9,7 +9,7 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "sedes")
 @Data @NoArgsConstructor @AllArgsConstructor
-public class Sede {
+public class Sede implements Catalogo {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
     private String nombre;

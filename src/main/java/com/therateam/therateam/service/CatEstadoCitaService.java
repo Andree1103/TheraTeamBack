@@ -37,9 +37,10 @@ public class CatEstadoCitaService {
         });
     }
 
-    public boolean delete(Long id) {
-        if (!repository.existsById(id)) return false;
-        repository.deleteById(id);
-        return true;
+    /**
+     * "Eliminar" desde Configuraciones da de baja, no borra. El porque esta en {@link BajaLogica}.
+     */
+    public boolean darDeBaja(Long id) {
+        return BajaLogica.darDeBaja(repository, id);
     }
 }

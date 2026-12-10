@@ -9,7 +9,7 @@ import java.util.List;
 @Entity
 @Table(name = "cat_roles")
 @Data @NoArgsConstructor @AllArgsConstructor
-public class CatRol {
+public class CatRol implements CatalogoConClave {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
     @Column(name = "key") private String key;
