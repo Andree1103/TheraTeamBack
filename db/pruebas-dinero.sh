@@ -384,9 +384,13 @@ MOD=$(q "SELECT id FROM cat_modalidades LIMIT 1")
 # cupo por franja y de la hora que pida la bateria, y una hora fija se llena a las pocas
 # pasadas— sino POR QUE se rechaza. Lo que prueba este caso es el tope del paquete, asi que se
 # pregunta exactamente eso: si la respuesta habla del tope o no.
+# La fecha va relativa a hoy, no escrita a mano: crear citas con mas de un dia de atraso esta
+# prohibido, asi que una fecha fija caduca sola. Paso: "2026-12-01" dejo de valer el 03/12 y
+# desde entonces el caso fallaba por la fecha, no por lo que mide.
+DIA=$(date -d "+7 days" +%Y-%m-%d 2>/dev/null || date -v+7d +%Y-%m-%d)
 agendarEn() { # $1 paquete -> cuerpo de la respuesta
   curl -s -X POST "$API/api/citas/rapida" -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" \
-    -d "{\"pacienteId\":$P,\"terapeutaId\":$T,\"tipoTerapiaId\":$TT,\"tratamientoId\":$1,\"modalidadId\":$MOD,\"fechaInicio\":\"2026-12-01T09:00:00\",\"fechaFin\":\"2026-12-01T09:40:00\",\"duracionMinutos\":40}"
+    -d "{\"pacienteId\":$P,\"terapeutaId\":$T,\"tipoTerapiaId\":$TT,\"tratamientoId\":$1,\"modalidadId\":$MOD,\"fechaInicio\":\"${DIA}T09:00:00\",\"fechaFin\":\"${DIA}T09:40:00\",\"duracionMinutos\":40}"
 }
 porElTope() { case "$1" in *"sesiones agendadas"*) echo "lo frena el tope";; *) echo "el tope lo deja pasar";; esac; }
 
