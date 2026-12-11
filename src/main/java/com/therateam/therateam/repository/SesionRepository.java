@@ -59,6 +59,40 @@ public interface SesionRepository extends JpaRepository<Sesion, Long> {
             """)
     List<Object[]> contarSesionesPorTratamiento(@Param("ids") java.util.Collection<Long> ids);
 
+    /**
+     * Cuantas sesiones de este paquete ya se gastaron, contadas de nuevo contra las citas.
+     *
+     * Es la MISMA cuenta que el trigger tg_sesiones_usadas deja escrita en
+     * tratamientos.sesiones_atendidas. Existe aparte porque dentro de una operacion la entidad
+     * ya cargada puede tener el valor viejo —la base lo acaba de cambiar y Hibernate no lo
+     * sabe— y hay sitios que necesitan el numero al dia: bajar el tamaño de un paquete sin
+     * dejarlo por debajo de lo ya gastado, y decidir si se le puede poner "Completado".
+     *
+     * Si esta consulta y el trigger dejaran de coincidir, la pantalla y la base dirian cosas
+     * distintas sobre el mismo paquete. Las dos salen de la misma lista de estados.
+     *
+     * La inasistencia con devolucion queda fuera a proposito: esa sesion no se gasto, salio del
+     * paquete (ver {@link com.therateam.therateam.model.EstadosDeCita#GASTAN_LA_SESION}).
+     */
+    @Query("""
+            SELECT COUNT(s)
+              FROM Sesion s
+              JOIN s.citaActiva c
+              LEFT JOIN c.estado e
+              LEFT JOIN AtencionClinica a ON a.cita = c
+             WHERE s.tratamiento.id = :tratamientoId
+               AND c.eliminado = false
+               AND e.key IN :gastan
+               AND (a.id IS NULL OR a.conDevolucion = false OR a.montoDevuelto <= 0)
+            """)
+    long contarSesionesUsadas(@Param("tratamientoId") Long tratamientoId,
+                              @Param("gastan") java.util.Collection<String> gastan);
+
+    /** La de arriba con la lista de siempre. Nadie deberia elegir otra. */
+    default long contarSesionesUsadas(Long tratamientoId) {
+        return contarSesionesUsadas(tratamientoId, com.therateam.therateam.model.EstadosDeCita.GASTAN_LA_SESION);
+    }
+
     /** Desvincula (no borra) la sesión del paquete al eliminar su cita activa — la sesión sigue existiendo, solo queda sin cita. */
     @Modifying
     @Query("UPDATE Sesion s SET s.citaActiva = null WHERE s.citaActiva.id = :citaId")

@@ -312,24 +312,26 @@ public class TratamientoService {
                 .orElseThrow(() -> new IllegalStateException("No hay estados de sesion en el catalogo."));
     }
 
-    /** Cuantas citas de este paquete estan ASISTIDA. */
-    private long sesionesAtendidas(Long tratamientoId) {
-        List<Long> ids = sesionRepository.findByTratamientoId(tratamientoId).stream().map(Sesion::getId).toList();
-        if (ids.isEmpty()) return 0;
-        return citaRepository.findBySesionIdIn(ids).stream()
-                .filter(c -> c.getEstado() != null && "ASISTIDA".equals(c.getEstado().getKey()))
-                .count();
+    /**
+     * Cuantas sesiones de este paquete ya se gastaron.
+     *
+     * Contaba solo las ASISTIDA, y eso tenia su propio fallo: un paquete que se acabo con la
+     * ultima sesion perdida por inasistencia no se podia marcar «Completado», porque segun esta
+     * cuenta le faltaba una. Ahora pregunta lo mismo que el resto de la aplicacion.
+     */
+    private long sesionesUsadas(Long tratamientoId) {
+        return sesionRepository.contarSesionesUsadas(tratamientoId);
     }
 
     /**
      * El formulario de edición solo expone paciente/terapeuta/tipo/estado/sesiones/precio/fecha/notas
-     * — sesionesAtendidas, totalCobrado y saldoAFavor NO vienen en ese request y los maneja la propia
+     * — sesionesUsadas, totalCobrado y saldoAFavor NO vienen en ese request y los maneja la propia
      * app (al completar sesiones o registrar pagos), así que no se tocan aquí: sobrescribirlos con lo
      * que traiga (o no traiga) el body los dejaría en null y viola la restricción NOT NULL de la BD.
      */
     public Optional<Tratamiento> update(Long id, Tratamiento data) {
         return repository.findById(id).map(e -> {
-            exigirQueCompletadoTengaSentido(data, sesionesAtendidas(id));
+            exigirQueCompletadoTengaSentido(data, sesionesUsadas(id));
             exigirAlMenosUnaSesion(data);
             e.setPaciente(data.getPaciente());
             e.setTerapeuta(data.getTerapeuta());
@@ -423,7 +425,7 @@ public class TratamientoService {
         dto.setId(t.getId());
         dto.setNombre(t.getNombre());
         dto.setTotalSesiones(t.getTotalSesiones());
-        dto.setSesionesAtendidas(t.getSesionesAtendidas());
+        dto.setSesionesUsadas(t.getSesionesUsadas());
         dto.setSesionesPendientes(t.getSesionesPendientes());
         dto.setMontoTotal(t.getMontoTotal());
         dto.setPrecioPorSesion(t.getPrecioPorSesion());

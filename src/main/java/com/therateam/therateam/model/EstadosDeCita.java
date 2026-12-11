@@ -76,6 +76,30 @@ public final class EstadosDeCita {
             .of(NO_SE_COBRAN, List.of("ASISTIDA"))
             .flatMap(List::stream).toList();
 
+    /**
+     * Estados en los que la sesion de un paquete YA SE GASTO: al paciente no se le debe otra.
+     *
+     * Son dos: la que se dio y la que el paciente perdio por no venir. Hasta el 11/12/2026 solo
+     * contaba la primera, y por eso un paquete de 6 con 3 atendidas y 2 inasistencias decia
+     * "3/6" cuando al paciente le quedaba UNA. La clinica lo confirmo ese dia: la inasistencia
+     * se descuenta, se le haya cobrado la penalidad o no.
+     *
+     * Lo que NO gasta la sesion, y el motivo:
+     *   - ANULADA: la cita no llego a ocurrir y su hueco vuelve al paquete.
+     *   - REPROGRAMADA: la sesion se mudo a otra cita; la vieja solo queda de rastro. Contarla
+     *     gastaria dos veces la misma sesion.
+     *
+     * Hay un caso mas que no gasta y que no se ve desde aqui, porque no depende del estado: la
+     * inasistencia a la que se le DEVOLVIO el dinero. Ahi la sesion no se gasta, sale del
+     * paquete — CitaService.elPaqueteDejaDeCobrarEsaSesion le baja el total. Contarla ademas
+     * como gastada seria descontarla dos veces, y en produccion dejaba a dos paquetes con mas
+     * sesiones usadas que sesiones. Quien cuenta (SesionRepository.contarSesionesUsadas) la
+     * excluye mirando la atencion.
+     */
+    public static final List<String> GASTAN_LA_SESION = java.util.stream.Stream
+            .of(INASISTENCIAS, List.of("ASISTIDA"))
+            .flatMap(List::stream).toList();
+
     public static boolean yaNoEsUnaSesionPorDar(String estadoKey) {
         return estadoKey != null && YA_NO_ES_UNA_SESION_POR_DAR.contains(estadoKey.trim());
     }

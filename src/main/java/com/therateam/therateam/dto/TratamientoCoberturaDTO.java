@@ -7,7 +7,7 @@ import lombok.NoArgsConstructor;
 /**
  * Detalle de cobertura de un tratamiento: cuántas sesiones ya se crearon/agendaron (citas)
  * de las planificadas, y de esas, cuántas ya están pagadas vs pendientes de pago.
- * Distinto de Tratamiento.sesionesAtendidas, que solo cuenta sesiones ya realizadas.
+ * Distinto de Tratamiento.sesionesUsadas, que cuenta las sesiones que ya se gastaron.
  */
 @Data
 @NoArgsConstructor

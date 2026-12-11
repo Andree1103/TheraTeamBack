@@ -35,7 +35,7 @@ public interface TratamientoRepository extends JpaRepository<Tratamiento, Long> 
             ter.id, CONCAT(u.nombre, ' ', u.apellido),
             tt.key, tt.nombre,
             es.key, es.nombre, es.colorHex,
-            t.totalSesiones, t.sesionesAtendidas, t.sesionesPendientes,
+            t.totalSesiones, t.sesionesUsadas, t.sesionesPendientes,
             t.montoTotal, t.precioPorSesion, t.totalCobrado, p.saldoAFavor,
             t.fechaInicio, t.notas, t.createdAt,
             (SELECT CONCAT(uc.nombre, ' ', uc.apellido) FROM Usuario uc WHERE uc.id = t.usuarioCreacionId)
@@ -68,7 +68,7 @@ public interface TratamientoRepository extends JpaRepository<Tratamiento, Long> 
             ter.id, CONCAT(u.nombre, ' ', u.apellido),
             tt.key, tt.nombre,
             es.key, es.nombre, es.colorHex,
-            t.totalSesiones, t.sesionesAtendidas, t.sesionesPendientes,
+            t.totalSesiones, t.sesionesUsadas, t.sesionesPendientes,
             t.montoTotal, t.precioPorSesion, t.totalCobrado, p.saldoAFavor,
             t.fechaInicio, t.notas, t.createdAt,
             (SELECT CONCAT(uc.nombre, ' ', uc.apellido) FROM Usuario uc WHERE uc.id = t.usuarioCreacionId)
@@ -90,7 +90,7 @@ public interface TratamientoRepository extends JpaRepository<Tratamiento, Long> 
             ter.id, CONCAT(u.nombre, ' ', u.apellido),
             tt.key, tt.nombre,
             es.key, es.nombre, es.colorHex,
-            t.totalSesiones, t.sesionesAtendidas, t.sesionesPendientes,
+            t.totalSesiones, t.sesionesUsadas, t.sesionesPendientes,
             t.montoTotal, t.precioPorSesion, t.totalCobrado, p.saldoAFavor,
             t.fechaInicio, t.notas, t.createdAt,
             (SELECT CONCAT(uc.nombre, ' ', uc.apellido) FROM Usuario uc WHERE uc.id = t.usuarioCreacionId)

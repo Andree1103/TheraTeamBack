@@ -11,6 +11,7 @@ import com.therateam.therateam.repository.CatEstadoTratamientoRepository;
 import com.therateam.therateam.repository.CitaRepository;
 import com.therateam.therateam.repository.PacienteRepository;
 import com.therateam.therateam.repository.PagoRepository;
+import com.therateam.therateam.repository.SesionRepository;
 import com.therateam.therateam.repository.TratamientoRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -54,6 +55,7 @@ class CitaServiceDevolucionPaqueteTest {
     @Mock private CatEstadoPagoCitaRepository catEstadoPagoCitaRepository;
     @Mock private CatEstadoTratamientoRepository catEstadoTratamientoRepository;
     @Mock private PagoRepository pagoRepository;
+    @Mock private SesionRepository sesionRepository;
     @Mock private PagoService pagoService;
     @Mock private LibroService libro;
     @Mock private SaldoMovimientoService saldoMovimientoService;
@@ -201,7 +203,8 @@ class CitaServiceDevolucionPaqueteTest {
         // «Sesiones pendientes» se calcula restando las dos: dejarlo en negativo diria un
         // disparate —un paquete que debe menos sesiones de las que ya dio.
         Tratamiento paquete = paquete(2, "50", "100");
-        paquete.setSesionesAtendidas(2);
+        // Lo gastado se vuelve a contar contra las citas, no se lee del campo: la base lo lleva.
+        lenient().when(sesionRepository.contarSesionesUsadas(99L)).thenReturn(2L);
         Cita cita = sesionDelPaquete(paquete, 1, "50");
 
         service.revertirDinero(cita, true, null, "anulación");
@@ -222,7 +225,7 @@ class CitaServiceDevolucionPaqueteTest {
         t.setNombre("Paquete de prueba");
         t.setPaciente(paciente);
         t.setTotalSesiones(sesiones);
-        t.setSesionesAtendidas(0);
+        lenient().when(sesionRepository.contarSesionesUsadas(99L)).thenReturn(0L);
         t.setPrecioPorSesion(new BigDecimal(precio));
         t.setTotalCobrado(new BigDecimal(cobrado));
         return t;

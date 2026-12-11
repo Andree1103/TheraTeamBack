@@ -36,7 +36,13 @@ public class TratamientoDTO {
 
     // Sesiones y financiero
     private Integer totalSesiones;
-    private Integer sesionesAtendidas;
+
+    /**
+     * Sesiones que el paquete ya gasto: las atendidas MAS las que el paciente perdio por no
+     * venir. Hasta el 11/12/2026 se llamaba sesionesAtendidas y solo contaba las primeras — ver
+     * {@link com.therateam.therateam.model.Tratamiento#sesionesUsadas}.
+     */
+    private Integer sesionesUsadas;
     private Integer sesionesPendientes;
 
     /**
@@ -98,7 +104,7 @@ public class TratamientoDTO {
                            Long terapeutaId, String terapeutaNombre,
                            String tipoTerapiaKey, String tipoTerapiaNombre,
                            String estadoKey, String estadoNombre, String estadoColor,
-                           Integer totalSesiones, Integer sesionesAtendidas, Integer sesionesPendientes,
+                           Integer totalSesiones, Integer sesionesUsadas, Integer sesionesPendientes,
                            BigDecimal montoTotal, BigDecimal precioPorSesion,
                            BigDecimal totalCobrado, BigDecimal saldoAFavor,
                            LocalDate fechaInicio, String notas, LocalDateTime createdAt,
@@ -118,7 +124,7 @@ public class TratamientoDTO {
         this.estadoNombre = estadoNombre;
         this.estadoColor = estadoColor;
         this.totalSesiones = totalSesiones;
-        this.sesionesAtendidas = sesionesAtendidas;
+        this.sesionesUsadas = sesionesUsadas;
         this.sesionesPendientes = sesionesPendientes;
         this.montoTotal = montoTotal;
         this.precioPorSesion = precioPorSesion;

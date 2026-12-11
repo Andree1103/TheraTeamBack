@@ -19,7 +19,6 @@ public class AtencionClinicaService {
     private final AtencionMetricaRepository metricaRepository;
     private final CitaRepository citaRepository;
     private final SesionRepository sesionRepository;
-    private final TratamientoRepository tratamientoRepository;
     private final CatEstadoSesionRepository catEstadoSesionRepository;
     private final CatEstadoCitaRepository catEstadoCitaRepository;
     private final CatEstadoPagoCitaRepository catEstadoPagoCitaRepository;
@@ -68,10 +67,11 @@ public class AtencionClinicaService {
 
     /**
      * Registra o actualiza la atención de una cita (upsert por cita_id):
-     *   - Si es nueva: guarda atencion + métricas, actualiza sesion→ATENDIDA,
-     *     tratamiento.sesionesAtendidas++, cita→ASISTIDA.
+     *   - Si es nueva: guarda atencion + métricas, actualiza sesion→ATENDIDA, cita→ASISTIDA.
      *   - Si ya estaba atendida: actualiza atencion + reemplaza métricas.
-     *     No vuelve a incrementar sesionesAtendidas.
+     *
+     * Lo que el paquete lleva gastado NO se toca aqui: lo recalcula la base al cambiar la cita
+     * (ver Tratamiento.sesionesUsadas).
      *
      * "Ya estaba atendida" se mide por el tipo de la fila, no por que la fila exista: una cita
      * anotada como inasistencia o como "no se marco" ya tiene fila y sigue siendo una sesion por
@@ -147,7 +147,8 @@ public class AtencionClinicaService {
             }
         }
 
-        // Solo la primera vez que SE DA la sesion: marcarla atendida y sumarla al paquete.
+        // Solo la primera vez que SE DA la sesion: marcarla atendida. Lo que el paquete lleva
+        // gastado se recalcula solo en cuanto la cita pasa a ASISTIDA, unas lineas mas abajo.
         if (esNueva) {
             Sesion sesion = cita.getSesion();
             if (sesion != null) {
@@ -155,13 +156,6 @@ public class AtencionClinicaService {
                     sesion.setEstado(est);
                     sesionRepository.save(sesion);
                 });
-
-                Tratamiento tratamiento = sesion.getTratamiento();
-                if (tratamiento != null) {
-                    int actual = tratamiento.getSesionesAtendidas() != null ? tratamiento.getSesionesAtendidas() : 0;
-                    tratamiento.setSesionesAtendidas(actual + 1);
-                    tratamientoRepository.save(tratamiento);
-                }
             }
         }
 
@@ -186,8 +180,18 @@ public class AtencionClinicaService {
      * semana que nadie vuelve a mirar. Como fila de Atenciones se puede contar, filtrar y exportar
      * junto a las sesiones que si se dieron, que es lo que hace falta para hablar con el paciente.
      *
-     * NO CUENTA COMO SESION ATENDIDA: no toca sesiones_atendidas ni marca la sesion ATENDIDA. Si
-     * la clinica decide cobrar la inasistencia, eso se resuelve por el lado del pago.
+     * GASTA LA SESION DEL PAQUETE, aunque no se haya dado. Desde el 11/12/2026: la clinica
+     * reserva la hora, el terapeuta esta ahi y el paciente no viene — esa sesion no se le debe
+     * otra vez. Antes no se descontaba, y un paquete de 6 con 3 atendidas y 2 inasistencias
+     * seguia diciendo "3/6" cuando al paciente le quedaba UNA.
+     *
+     * La cuenta no se lleva desde aqui: la recalcula la base en cuanto la cita queda NO_ASISTIO
+     * (ver Tratamiento.sesionesUsadas). Lo unico que hace falta es dejar la cita y la sesion en
+     * su estado de verdad.
+     *
+     * CON DEVOLUCION ES OTRA COSA: si el dinero vuelve al paciente, la sesion no se gasta, SALE
+     * del paquete — revertirDinero le baja el total. Por eso la cuenta la excluye: descontarla
+     * dos veces dejaria paquetes con mas sesiones usadas que sesiones.
      *
      * Tampoco exige que la cita este pagada, a diferencia de registrar(): quien no vino
      * normalmente tampoco pago, y esa es justo la situacion que hay que poder anotar.
@@ -258,6 +262,18 @@ public class AtencionClinicaService {
         CatEstadoCita noAsistio = catEstadoCitaRepository.findByKey("NO_ASISTIO").orElse(null);
         if (noAsistio != null) cita.setEstado(noAsistio);
         citaRepository.save(cita);
+
+        // Y la sesion deja de figurar "Pendiente de agendar", que es lo que se leia hasta ahora
+        // en la ficha del paquete: una sesion que ya se perdio no esta esperando hueco. La clave
+        // NO_ASISTIO existe en el catalogo de estados de sesion desde el principio; nadie la
+        // habia usado nunca.
+        Sesion sesion = cita.getSesion();
+        if (sesion != null) {
+            catEstadoSesionRepository.findByKey("NO_ASISTIO").ifPresent(est -> {
+                sesion.setEstado(est);
+                sesionRepository.save(sesion);
+            });
+        }
 
         // La misma bitacora que la anulacion y la reprogramacion. Sin esto, la inasistencia era
         // el unico cambio de estado que no dejaba rastro de quien lo hizo ni cuando.
@@ -388,14 +404,14 @@ public class AtencionClinicaService {
     /**
      * Borra la fila de resultado y deshace lo que esa fila hizo — ni mas ni menos.
      *
-     * Si era una atencion de verdad, deshace todo lo de registrar(): devuelve la cita a
-     * PROGRAMADA, la sesion a pendiente y descuenta la sesion atendida del paquete. Si era una
-     * inasistencia, solo devuelve la cita a PROGRAMADA (la inasistencia nunca sumo la sesion). Y
-     * si era un "no se marco", no deshace nada: esa fila no habia cambiado nada, solo dejaba
-     * constancia.
+     * Atencion e inasistencia dejaron la cita y la sesion en un estado concreto, y las dos
+     * vuelven atras: la cita a PROGRAMADA y la sesion a "Pendiente de agendar". Un "no se marco"
+     * no habia cambiado nada, solo dejaba constancia, asi que no se deshace nada.
      *
-     * Antes restaba una sesion atendida en los tres casos, asi que borrar una inasistencia
-     * dejaba el contador del paquete por debajo de la realidad.
+     * El contador del paquete no se toca desde aqui: la cita vuelve a PROGRAMADA y la base lo
+     * recalcula sola (ver Tratamiento.sesionesUsadas). Cuando se llevaba a mano hubo dos fallos
+     * seguidos por esto — primero restaba en los tres casos, y despues solo devolvia la sesion
+     * en uno.
      *
      * Antes de eso solo hacía deleteById, lo que fallaba con FK huérfana en cuanto la atención
      * tenía métricas, y en el mejor caso dejaba la cita ASISTIDA sin atención y el paquete
@@ -407,11 +423,11 @@ public class AtencionClinicaService {
         if (atencion == null) return false;
 
         Cita cita = atencion.getCita();
-        // Solo hay que deshacer lo que se hizo. Esta fila puede ser una inasistencia o un "no se
-        // marco", y ninguna de las dos sumo la sesion al paquete ni puso la cita en Asistida:
-        // deshacerlas igual restaba una sesion atendida que nunca se conto y dejaba el contador
-        // del paquete por debajo de la realidad, sin nada que lo delatara.
-        boolean sumoLaSesion = "ATENDIDA".equals(atencion.getTipo());
+        // Solo hay que deshacer lo que se hizo. "No se marco" no movio la sesion de sitio:
+        // devolverla a "Pendiente de agendar" seria borrar un dato bueno. Las otras dos si la
+        // movieron —ATENDIDA la dejo Atendida, INASISTENCIA la dejo No asistio— y vuelven atras.
+        boolean movioLaSesion = "ATENDIDA".equals(atencion.getTipo())
+                             || "INASISTENCIA".equals(atencion.getTipo());
         String estadoActual = cita != null && cita.getEstado() != null ? cita.getEstado().getKey() : null;
 
         // Las métricas no tienen cascade desde AtencionClinica: van primero o el flush falla.
@@ -429,21 +445,24 @@ public class AtencionClinicaService {
                 });
             }
 
+            // Si se le habia cobrado la penalidad, ese dinero vuelve a ser el cobro normal de la
+            // sesion: sin esto la cita quedaba "Programada / Descontada". Mismo criterio que
+            // aplica la edicion de citas al sacar una cita de NO_ASISTIO.
+            if ("INASISTENCIA".equals(atencion.getTipo())
+                    && cita.getEstadoPago() != null
+                    && "DESCONTADA".equals(cita.getEstadoPago().getKey())) {
+                citaService.recalcularEstadoPago(cita);
+            }
+
             Sesion sesion = cita.getSesion();
-            if (sesion != null && sumoLaSesion) {
+            if (sesion != null && movioLaSesion) {
                 estadoSesionInicial().ifPresent(est -> {
                     sesion.setEstado(est);
                     sesionRepository.save(sesion);
                 });
-
-                Tratamiento tratamiento = sesion.getTratamiento();
-                if (tratamiento != null) {
-                    int actual = tratamiento.getSesionesAtendidas() != null ? tratamiento.getSesionesAtendidas() : 0;
-                    // Con piso en 0: si el contador ya venía descuadrado, restar a ciegas lo dejaría negativo.
-                    tratamiento.setSesionesAtendidas(Math.max(0, actual - 1));
-                    tratamientoRepository.save(tratamiento);
-                }
             }
+            // Lo que el paquete lleva gastado no se resta aqui: la cita acaba de volver a
+            // Programada y la base ya lo ha recalculado.
         }
         return true;
     }

@@ -765,10 +765,12 @@ public class CitaService {
      */
     private void cerrarPaqueteAnulado(Tratamiento t, int sesionesQueSiguenEnPie,
                                       String tipoDevolucion, Long metodoId) {
-        // Nunca por debajo de las atendidas que el paquete ya tenía contadas: «sesiones
-        // pendientes» se calcula restando las dos, y dejarlo en negativo diría un disparate.
-        int atendidas = t.getSesionesAtendidas() != null ? t.getSesionesAtendidas() : 0;
-        t.setTotalSesiones(Math.max(sesionesQueSiguenEnPie, atendidas));
+        // Nunca por debajo de lo que el paquete ya lleva gastado: «sesiones pendientes» se
+        // calcula restando las dos, y dejarlo en negativo diría un disparate. Se vuelve a
+        // contar en vez de leer el campo: la base lo acaba de recalcular y la entidad cargada
+        // puede traer el número de antes (ver Tratamiento.sesionesUsadas).
+        long gastadas = sesionRepository.contarSesionesUsadas(t.getId());
+        t.setTotalSesiones((int) Math.max(sesionesQueSiguenEnPie, gastadas));
 
         BigDecimal precio = t.getPrecioPorSesion() != null ? t.getPrecioPorSesion() : BigDecimal.ZERO;
         BigDecimal loQueVale = precio.multiply(BigDecimal.valueOf(t.getTotalSesiones()));
@@ -923,7 +925,7 @@ public class CitaService {
      * S/ 50 con S/ 30 cobrados sobre la primera, al anularla y devolver los S/ 30, queda en una
      * sesión de S/ 50 por cobrar: que es lo que el paciente tiene pendiente de verdad.
      *
-     * Nunca por debajo de las atendidas: «sesiones pendientes» se calcula restando las dos y
+     * Nunca por debajo de lo gastado: «sesiones pendientes» se calcula restando las dos y
      * dejarlo en negativo diría un disparate.
      *
      * Solo se llama cuando había dinero sobre la sesión. Anular una sesión que nadie pagó no
@@ -938,8 +940,8 @@ public class CitaService {
      */
     private void elPaqueteDejaDeCobrarEsaSesion(Tratamiento t) {
         int total = t.getTotalSesiones() != null ? t.getTotalSesiones() : 0;
-        int atendidas = t.getSesionesAtendidas() != null ? t.getSesionesAtendidas() : 0;
-        t.setTotalSesiones(Math.max(total - 1, atendidas));
+        long gastadas = sesionRepository.contarSesionesUsadas(t.getId());
+        t.setTotalSesiones((int) Math.max(total - 1, gastadas));
 
         if (t.getTotalSesiones() == 0) {
             catEstadoTratamientoRepository.findByKey("CANCELADO").ifPresent(t::setEstado);
@@ -1534,14 +1536,8 @@ public class CitaService {
             sesionRepository.save(sesion);
         }
 
-        Tratamiento tratamiento = sesion.getTratamiento();
-        if (tratamiento != null) {
-            int actual = tratamiento.getSesionesAtendidas() != null ? tratamiento.getSesionesAtendidas() : 0;
-            // Nunca por debajo de 0: si el contador ya estaba descuadrado, restar a ciegas lo
-            // dejaría en negativo y el paquete mostraría sesiones imposibles.
-            tratamiento.setSesionesAtendidas(Math.max(0, actual - 1));
-            tratamientoRepository.save(tratamiento);
-        }
+        // Lo que el paquete lleva gastado no se resta aquí: la cita está saliendo de ASISTIDA y
+        // la base lo recalcula sola (ver Tratamiento.sesionesUsadas).
     }
 
     private Paciente buscarOCrearPaciente(PacienteInput input) {
@@ -1877,6 +1873,20 @@ public class CitaService {
      * desaparecia de la vista. DESCONTADA no sale de aqui: no se deriva del dinero sino del
      * hecho de que el paciente no vino, y lo pone la inasistencia.
      */
+    /**
+     * Vuelve a deducir el estado de pago de la cita de su precio y de lo que lleva cobrado.
+     *
+     * Lo necesita quien deshace una inasistencia: la cita se queda con el dinero encima pero ya
+     * no es una penalidad, asi que DESCONTADA deja de tener sentido. La edicion de citas ya
+     * hacia esto al sacar una cita de NO_ASISTIO a mano; borrar la atencion no, y la cita
+     * quedaba "Programada / Descontada", que no es ningun estado real.
+     */
+    @Transactional
+    public void recalcularEstadoPago(Cita cita) {
+        aplicarEstadoPagoDerivado(cita, cita.getPrecio());
+        citaRepository.save(cita);
+    }
+
     private void aplicarEstadoPagoDerivado(Cita cita, BigDecimal precio) {
         BigDecimal debe   = precio != null ? precio : BigDecimal.ZERO;
         BigDecimal pagado = cita.getMontoPagado() != null ? cita.getMontoPagado() : BigDecimal.ZERO;

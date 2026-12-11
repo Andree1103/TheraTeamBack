@@ -58,7 +58,31 @@ public class Tratamiento {
     @JoinColumn(name = "estado_id")
     private CatEstadoTratamiento estado;
 
-    private Integer sesionesAtendidas;
+    /**
+     * Sesiones del paquete que ya se gastaron: las que se dieron y las que el paciente perdio
+     * por no venir. Ver {@link EstadosDeCita#GASTAN_LA_SESION}.
+     *
+     * LA COLUMNA SE LLAMA sesiones_atendidas Y NO SE PUEDE RENOMBRAR SIN PARAR EL SERVICIO: el
+     * despliegue aplica las migraciones con el backend viejo todavia en pie (ver deploy.sh), asi
+     * que solo admite cambios aditivos. El nombre de aqui si dice la verdad; la columna lleva un
+     * COMMENT que avisa de lo mismo.
+     *
+     * LA MANTIENE LA BASE, no este codigo: el trigger tg_sesiones_usadas la recalcula cada vez
+     * que cambia una cita, una sesion o una atencion. Por eso es de solo lectura, igual que
+     * montoTotal y sesionesPendientes, que tambien las calcula la base.
+     *
+     * Antes la llevaba Java a mano, sumando y restando de uno en uno en tres sitios distintos
+     * (registrar atencion, borrarla y sacar la cita de ASISTIDA). Dos consecuencias: cualquier
+     * camino nuevo que se olvidara del paso descuadraba el contador en silencio —en produccion
+     * ya habia un paquete asi— y, sobre todo, ninguno de los tres sabia nada de las
+     * inasistencias, que era el fallo de fondo.
+     *
+     * Si se lee en memoria justo despues de tocar una cita, el valor puede estar viejo: la base
+     * ya lo cambio y la entidad cargada no se entero. Quien necesite el numero al dia en mitad
+     * de una operacion usa SesionRepository.contarSesionesUsadas, que pregunta de nuevo.
+     */
+    @Column(name = "sesiones_atendidas", insertable = false, updatable = false)
+    private Integer sesionesUsadas;
 
     // GENERATED ALWAYS AS — solo lectura
     @Column(name = "sesiones_pendientes", insertable = false, updatable = false)
@@ -100,7 +124,7 @@ public class Tratamiento {
     @PrePersist
     void onCreate() {
         createdAt = LocalDateTime.now(); updatedAt = LocalDateTime.now();
-        if (sesionesAtendidas == null) sesionesAtendidas = 0;
+        // sesionesUsadas no se toca: la columna nace en 0 por defecto y la lleva la base.
         if (totalCobrado == null) totalCobrado = BigDecimal.ZERO;
         if (saldoAFavor == null) saldoAFavor = BigDecimal.ZERO;
         usuarioCreacionId = SecurityUtils.currentUserId();
